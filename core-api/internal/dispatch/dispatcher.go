@@ -19,7 +19,10 @@
 package dispatch
 
 import (
+	"database/sql"
+	"errors"
 	"log"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -28,10 +31,16 @@ import (
 	"mynexus/core-api/internal/service"
 )
 
+// IngestTrigger abstracts WorkerClient.TriggerIngest so Dispatcher can be
+// unit-tested without a live gRPC server.
+type IngestTrigger interface {
+	TriggerIngest(req coordinator.IngestRequest) error
+}
+
 type Dispatcher struct {
 	tasks         *service.TaskService
 	books         *service.BookService
-	worker        *coordinator.WorkerClient
+	worker        IngestTrigger
 	maxConcurrent int
 
 	// Serializes TryDispatch so two concurrent callers (e.g. a BulkRebuild
@@ -43,7 +52,7 @@ type Dispatcher struct {
 	mu sync.Mutex
 }
 
-func New(tasks *service.TaskService, books *service.BookService, worker *coordinator.WorkerClient, maxConcurrent int) *Dispatcher {
+func New(tasks *service.TaskService, books *service.BookService, worker IngestTrigger, maxConcurrent int) *Dispatcher {
 	if maxConcurrent < 1 {
 		maxConcurrent = 1
 	}
@@ -79,7 +88,14 @@ func (d *Dispatcher) TryDispatch() {
 			return // nothing waiting
 		}
 
-		if err := d.dispatchIngest(*task); err != nil {
+		skipped, err := d.dispatchIngest(*task)
+		if skipped {
+			// Task had unrecoverable data issues (e.g. parent book deleted or
+			// source file missing) and was transitioned out of the queue —
+			// keep advancing so it cannot deadlock later tasks.
+			continue
+		}
+		if err != nil {
 			// Most likely Worker is unreachable — leave this (and whatever
 			// else is queued) for the next TryDispatch call rather than
 			// looping through the rest of the queue hitting the same
@@ -96,16 +112,35 @@ func (d *Dispatcher) TryDispatch() {
 // dispatchIngest calls Worker first and only marks the task dispatched on
 // success — if TriggerIngest fails, the task's dispatched_at stays NULL and
 // it's simply retried by a later TryDispatch call, no rollback needed.
-func (d *Dispatcher) dispatchIngest(task models.Task) error {
+// Returns (true, nil) when the task was permanently invalid (book deleted or
+// source file missing) and removed from the pending queue.
+func (d *Dispatcher) dispatchIngest(task models.Task) (bool, error) {
 	book, err := d.books.GetBook(task.BookID)
 	if err != nil {
-		return err
+		if errors.Is(err, sql.ErrNoRows) {
+			log.Printf("dispatch: book %s no longer exists, canceling orphaned task %s", task.BookID, task.ID)
+			_ = d.tasks.Cancel(task.ID)
+			return true, nil
+		}
+		return false, err
+	}
+	if book.FilePath == "" {
+		log.Printf("dispatch: book %s has empty file path, failing task %s", task.BookID, task.ID)
+		_ = d.tasks.Fail(task.ID, "书籍源文件不存在")
+		_ = d.books.SetStatus(book.ID, models.BookStatusFailed)
+		return true, nil
+	}
+	if _, statErr := os.Stat(book.FilePath); errors.Is(statErr, os.ErrNotExist) {
+		log.Printf("dispatch: source file %q missing for book %s, failing task %s", book.FilePath, task.BookID, task.ID)
+		_ = d.tasks.Fail(task.ID, "书籍源文件不存在")
+		_ = d.books.SetStatus(book.ID, models.BookStatusFailed)
+		return true, nil
 	}
 	if err := d.worker.TriggerIngest(coordinator.IngestRequest{
 		TaskID: task.ID, BookID: task.BookID, FilePath: book.FilePath,
 		OriginalFilename: filepath.Base(book.FilePath),
 	}); err != nil {
-		return err
+		return false, err
 	}
-	return d.tasks.MarkDispatched(task.ID)
+	return false, d.tasks.MarkDispatched(task.ID)
 }

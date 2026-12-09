@@ -105,6 +105,9 @@ func (s *CoreAPIServer) ReportProgress(ctx context.Context, req *mynexuspb.Progr
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "task not found: %v", err)
 	}
+	if task.Status == models.TaskStatusCanceled {
+		return &mynexuspb.Ack{Ok: true}, nil
+	}
 
 	if err := s.tasks.UpdateProgress(req.TaskId, int(req.Progress), req.Stage, req.Message); err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
@@ -130,6 +133,9 @@ func (s *CoreAPIServer) ReportMetadata(ctx context.Context, req *mynexuspb.Metad
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "task not found: %v", err)
 	}
+	if task.Status == models.TaskStatusCanceled {
+		return &mynexuspb.Ack{Ok: true}, nil
+	}
 
 	book := req.Book
 	if err := s.books.ApplyParsedMetadata(task.BookID, book.GetTitle(), book.GetAuthor(), book.GetLanguage()); err != nil {
@@ -142,6 +148,9 @@ func (s *CoreAPIServer) ReportComplete(ctx context.Context, req *mynexuspb.Compl
 	task, err := s.tasks.GetTask(req.TaskId)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "task not found: %v", err)
+	}
+	if task.Status == models.TaskStatusCanceled {
+		return &mynexuspb.Ack{Ok: true}, nil
 	}
 
 	chapters := make([]service.ParsedChapter, 0, len(req.Chapters))
@@ -268,6 +277,12 @@ func (s *CoreAPIServer) ReportFail(ctx context.Context, req *mynexuspb.FailReque
 	task, err := s.tasks.GetTask(req.TaskId)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "task not found: %v", err)
+	}
+	if task.Status == models.TaskStatusCanceled {
+		if task.Type == models.TaskTypeIngest {
+			s.dispatcher.TryDispatch()
+		}
+		return &mynexuspb.Ack{Ok: true}, nil
 	}
 
 	// A user-cancelled run reports canceled=true (see worker summary.py's

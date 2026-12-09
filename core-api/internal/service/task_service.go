@@ -250,6 +250,53 @@ func (s *TaskService) queryOrphaned(taskType string) ([]models.Task, error) {
 	return orphaned, rows.Err()
 }
 
+// ListActiveByBook returns pending or processing tasks associated with bookID.
+func (s *TaskService) ListActiveByBook(bookID string) ([]models.Task, error) {
+	rows, err := s.db.Query(
+		`SELECT id, book_id, user_id, type, status, progress, error_msg, stages_log,
+			COALESCE(dispatched_at, ''), created_at, updated_at
+		 FROM tasks WHERE book_id = ? AND status IN (?, ?)`,
+		bookID, models.TaskStatusPending, models.TaskStatusProcessing,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list active tasks for book %s: %w", bookID, err)
+	}
+	defer rows.Close()
+
+	var tasks []models.Task
+	for rows.Next() {
+		t, err := scanTaskRows(rows)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, *t)
+	}
+	return tasks, rows.Err()
+}
+
+// CleanupOrphanedBookData removes legacy child rows whose parent book no
+// longer exists (e.g. created before SQLite foreign_keys enforcement was
+// enabled). Safe to run idempotently on both SQLite and Postgres.
+func CleanupOrphanedBookData(db *sql.DB) (int64, error) {
+	queries := []string{
+		`DELETE FROM chunks WHERE NOT EXISTS (SELECT 1 FROM books WHERE books.id = chunks.book_id)`,
+		`DELETE FROM chapters WHERE NOT EXISTS (SELECT 1 FROM books WHERE books.id = chapters.book_id)`,
+		`DELETE FROM tasks WHERE NOT EXISTS (SELECT 1 FROM books WHERE books.id = tasks.book_id)`,
+		`DELETE FROM transfer_jobs WHERE NOT EXISTS (SELECT 1 FROM books WHERE books.id = transfer_jobs.book_id)`,
+	}
+	var total int64
+	for _, q := range queries {
+		res, err := db.Exec(q)
+		if err != nil {
+			return total, fmt.Errorf("cleanup orphaned book data: %w", err)
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			total += n
+		}
+	}
+	return total, nil
+}
+
 func (s *TaskService) requeue(id string) error {
 	stagesLog, err := s.appendStageLog(id, "requeued", "服务重启或连接中断，任务已重新排队等待处理", 0)
 	if err != nil {

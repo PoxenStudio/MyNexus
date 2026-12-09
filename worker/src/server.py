@@ -66,9 +66,9 @@ class WorkerServicer(mynexus_pb2_grpc.WorkerServiceServicer):
         self.qa = QAPipeline(cfg)
         self.summary = SummaryPipeline(cfg)
         # task_id -> threading.Event for interrupting a running background
-        # task (see CancelTask). Entries are added by TriggerSummarize and
-        # removed when the run thread exits, so the dict can't leak entries
-        # for finished tasks. Only summarize runs honor the flag today.
+        # task (see CancelTask). Entries are added by TriggerIngest /
+        # TriggerSummarize and removed when the run thread exits, so the dict
+        # can't leak entries for finished tasks.
         self._cancel_events: dict[str, threading.Event] = {}
         self._cancel_lock = threading.Lock()
 
@@ -77,11 +77,24 @@ class WorkerServicer(mynexus_pb2_grpc.WorkerServiceServicer):
         # BackgroundTasks behavior: the RPC returns immediately, and Worker
         # reports progress/completion/failure back via CoreApiClient calls
         # made from inside IngestionPipeline.run (see grpc_client.py).
-        thread = threading.Thread(
-            target=self.ingestion.run,
-            args=(request.task_id, request.book_id, request.file_path, request.original_filename),
-            daemon=True,
-        )
+        cancel_event = threading.Event()
+        with self._cancel_lock:
+            self._cancel_events[request.task_id] = cancel_event
+
+        def _run() -> None:
+            try:
+                self.ingestion.run(
+                    request.task_id,
+                    request.book_id,
+                    request.file_path,
+                    request.original_filename,
+                    cancel_event=cancel_event,
+                )
+            finally:
+                with self._cancel_lock:
+                    self._cancel_events.pop(request.task_id, None)
+
+        thread = threading.Thread(target=_run, daemon=True)
         thread.start()
         return mynexus_pb2.IngestAck(accepted=True)
 

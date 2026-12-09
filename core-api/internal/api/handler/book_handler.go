@@ -345,16 +345,30 @@ func (h *BookHandler) Chunks(c *gin.Context) {
 func (h *BookHandler) Delete(c *gin.Context) {
 	id := c.Param("id")
 	book, _ := h.books.GetBook(id)
+	var activeTasks []models.Task
+	if h.tasks != nil {
+		activeTasks, _ = h.tasks.ListActiveByBook(id)
+	}
 	if err := h.books.DeleteBook(id); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "book not found"})
 		return
 	}
-	// Best-effort: Worker being unreachable shouldn't block the delete the
-	// caller already got a success response for (same pattern as Shutdown in
-	// system_handler.go). Otherwise the book's chunks would still be
-	// retrievable/citable in chat with no matching books/chunks row to
-	// resolve them against (see .claude/memory/mynexus_orphaned_vectors.md).
-	go func() { _ = h.worker.DeleteBook(id) }()
+	if h.worker != nil {
+		for _, t := range activeTasks {
+			if t.DispatchedAt != "" {
+				go func(taskID string) { _, _ = h.worker.CancelTask(taskID) }(t.ID)
+			}
+		}
+		// Best-effort: Worker being unreachable shouldn't block the delete the
+		// caller already got a success response for (same pattern as Shutdown in
+		// system_handler.go). Otherwise the book's chunks would still be
+		// retrievable/citable in chat with no matching books/chunks row to
+		// resolve them against (see .claude/memory/mynexus_orphaned_vectors.md).
+		go func() { _ = h.worker.DeleteBook(id) }()
+	}
+	if h.dispatcher != nil {
+		h.dispatcher.TryDispatch()
+	}
 	if actor, ok := c.Get("actor"); ok {
 		title := ""
 		if book != nil {
@@ -482,13 +496,29 @@ func (h *BookHandler) BulkDelete(c *gin.Context) {
 
 	actor, _ := c.Get("actor")
 	items := make([]dto.BulkResultItem, 0, len(req.IDs))
+	deletedAny := false
 	for _, id := range req.IDs {
+		var activeTasks []models.Task
+		if h.tasks != nil {
+			activeTasks, _ = h.tasks.ListActiveByBook(id)
+		}
 		if err := h.books.DeleteBook(id); err != nil {
 			items = append(items, dto.BulkResultItem{ID: id, OK: false, Error: err.Error()})
 			continue
 		}
-		go func(bookID string) { _ = h.worker.DeleteBook(bookID) }(id)
+		deletedAny = true
+		if h.worker != nil {
+			for _, t := range activeTasks {
+				if t.DispatchedAt != "" {
+					go func(taskID string) { _, _ = h.worker.CancelTask(taskID) }(t.ID)
+				}
+			}
+			go func(bookID string) { _ = h.worker.DeleteBook(bookID) }(id)
+		}
 		items = append(items, dto.BulkResultItem{ID: id, OK: true})
+	}
+	if deletedAny && h.dispatcher != nil {
+		h.dispatcher.TryDispatch()
 	}
 	if actor != nil {
 		_ = h.audit.Log(actor.(string), "book.bulk_delete", "book", "", strings.Join(req.IDs, ","))

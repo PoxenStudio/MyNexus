@@ -115,7 +115,7 @@ func (h *TaskHandler) Retry(c *gin.Context) {
 	c.JSON(http.StatusAccepted, dto.NewTaskResponse(*task))
 }
 
-// Cancel asks Worker to interrupt a running task (currently only summarize
+// Cancel asks Worker to interrupt a running task (both ingest and summarize
 // runs honor the flag — see worker's CancelTask). Only pending/processing
 // tasks can be cancelled. When Worker confirms it set the cancel flag the
 // task stays processing until Worker actually stops and reports back
@@ -138,6 +138,9 @@ func (h *TaskHandler) Cancel(c *gin.Context) {
 		if err := h.tasks.Cancel(id); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
+		}
+		if task.Type == models.TaskTypeIngest && h.dispatcher != nil {
+			h.dispatcher.TryDispatch()
 		}
 		if actor, ok := c.Get("actor"); ok {
 			_ = h.audit.Log(actor.(string), "task.cancel", "task", id, "book_id="+task.BookID)
