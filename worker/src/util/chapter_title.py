@@ -29,11 +29,12 @@ _SKIPPABLE_TITLES = {
 
 
 def clean_chapter_title(title: str) -> str:
-    """Strip *all* whitespace (not just leading/trailing) from a chapter title."""
-    return _WHITESPACE_RE.sub("", title or "")
+    """Collapse consecutive whitespace into a single space and strip ends."""
+    return _WHITESPACE_RE.sub(" ", title or "").strip()
 
 
 def is_skippable_chapter_title(cleaned_title: str) -> bool:
-    """True if a (already-cleaned, via clean_chapter_title) title marks a
-    chapter that should be dropped entirely, e.g. an index or bibliography."""
-    return cleaned_title.casefold() in _SKIPPABLE_TITLES
+    """True if a title (ignoring whitespace/case) marks a boilerplate section
+    that should be dropped entirely, e.g. an index or bibliography."""
+    normalized = _WHITESPACE_RE.sub("", cleaned_title or "").casefold()
+    return normalized in _SKIPPABLE_TITLES
