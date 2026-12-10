@@ -17,6 +17,10 @@ from util.lang_detect import detect_title_language
 logger = logging.getLogger(__name__)
 
 
+class IngestCancelledError(Exception):
+    """Raised inside an ingestion run when the user cancelled the task."""
+
+
 class IngestionPipeline:
     """Parse -> Clean -> Split -> Embed -> upsert into the vector store.
 
@@ -76,25 +80,33 @@ class IngestionPipeline:
 
         return document
 
-    def run(self, task_id: str, book_id: str, file_path: str, display_name: str = "") -> None:
+    def run(self, task_id: str, book_id: str, file_path: str, display_name: str = "", cancel_event=None) -> None:
         """Never raises: failures are reported via report_fail instead, since
         this runs inside a background thread with no caller to catch it (see
         server.py's TriggerIngest)."""
+        def _check_cancelled(stage: str) -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise IngestCancelledError(f"cancelled before {stage}")
+
         try:
+            _check_cancelled("parsing")
             self.core_api.report_progress(task_id, 10, "parsing")
             # parse_and_clean is also the file-legality check: a corrupt/
             # unsupported file raises here (e.g. EpubParser's epub.read_epub)
             # before anything else runs.
             document = self.parse_and_clean(file_path, display_name)
+            _check_cancelled("metadata")
             self.core_api.report_progress(task_id, 25, "metadata_done")
             # Persist title/author/language now, independent of whether the
             # slower/more failure-prone splitting+embedding stages below
             # succeed, so the book's info is never stuck blank because of an
             # unrelated failure (e.g. an embedding API error) later on.
             self.core_api.report_metadata(task_id, document)
+            _check_cancelled("splitting")
             self.core_api.report_progress(task_id, 40, "cleaning_done")
 
             chunks = self.splitter.process(book_id, document.chapters)
+            _check_cancelled("embedding")
             self.core_api.report_progress(task_id, 60, "splitting_done")
 
             if chunks:
@@ -107,17 +119,26 @@ class IngestionPipeline:
                 self.vector_store.delete_by_book(book_id)
                 batch_size = 32
                 for i in range(0, len(chunks), batch_size):
+                    _check_cancelled(f"embedding batch {i}")
                     batch = chunks[i : i + batch_size]
                     vectors = self.embedder.process([c.content for c in batch])
                     self.vector_store.upsert(batch, vectors)
                     progress = 60 + int(35 * (i + len(batch)) / len(chunks))
                     self.core_api.report_progress(task_id, min(progress, 95), "embedding")
 
+            _check_cancelled("report_complete")
             self.core_api.report_complete(task_id, document, chunks)
             try:
                 self._reembed_summaries(book_id)
             except Exception:  # noqa: BLE001 - best-effort, never fail the ingest over this
                 logger.exception("post-ingest summary re-embed failed (task_id=%s book_id=%s)", task_id, book_id)
+        except IngestCancelledError as exc:
+            logger.warning("ingestion CANCELED (task_id=%s book_id=%s reason=%s)", task_id, book_id, exc)
+            try:
+                self.vector_store.delete_by_book(book_id)
+            except Exception:  # noqa: BLE001 - best-effort vector cleanup
+                logger.exception("post-cancel vector cleanup failed (task_id=%s book_id=%s)", task_id, book_id)
+            self.core_api.report_fail(task_id, "已被用户取消", canceled=True)
         except Exception as exc:  # noqa: BLE001
             logger.exception("ingestion failed (task_id=%s book_id=%s file_path=%s)", task_id, book_id, file_path)
             self.core_api.report_fail(task_id, str(exc))

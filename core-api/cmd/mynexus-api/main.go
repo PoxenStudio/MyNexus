@@ -199,6 +199,15 @@ func main() {
 		log.Fatalf("grpc server failed: %v", err)
 	}
 
+	// Clean up any legacy orphaned child records (e.g. tasks left behind by
+	// deleted books before SQLite foreign_keys(1) was enabled) before trying to
+	// recover and re-dispatch pending tasks.
+	if removed, err := service.CleanupOrphanedBookData(db); err != nil {
+		log.Printf("cleanup orphaned book data: %v", err)
+	} else if removed > 0 {
+		log.Printf("cleaned up %d orphaned book child record(s)", removed)
+	}
+
 	// Any task still pending/processing predates this process — whatever was
 	// tracking it (this process's or, for a task Worker was mid-run on,
 	// Worker's own in-memory state) is gone. Requeue-and-redispatch (ingest)

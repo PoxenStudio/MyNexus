@@ -34,7 +34,10 @@ func Open(path string) (*Store, error) {
 	// retry for a bit instead of returning SQLITE_BUSY immediately when a
 	// writer collides with another in-flight write (see core-api <-> worker
 	// gRPC calls landing at the same time).
-	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	// foreign_keys(1) enforces ON DELETE CASCADE constraints declared in
+	// migrations (chapters, chunks, tasks, transfer_jobs) — SQLite disables
+	// foreign key enforcement per connection by default.
+	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
