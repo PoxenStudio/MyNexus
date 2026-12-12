@@ -23,8 +23,8 @@ COPY worker/requirements.txt /app/worker/requirements.txt
 RUN pip install --no-cache-dir -r /app/worker/requirements.txt \
     && mkdir -p "$NLTK_DATA" /usr/share/models /data /config /run/nginx /var/cache/nginx
 
-RUN mkdir -p "$TIKTOKEN_CACHE_DIR" \
-    && python -c "import tiktoken; tiktoken.get_encoding('o200k_base'); tiktoken.get_encoding('cl100k_base')"
+COPY docker/data/tiktoken/ /usr/share/tiktoken/
+RUN python -c "import tiktoken; tiktoken.get_encoding('o200k_base'); tiktoken.get_encoding('cl100k_base')"
 
 COPY docker/data/nltk/ /usr/share/nltk_data/
 COPY docker/data/models/ /usr/share/models/
