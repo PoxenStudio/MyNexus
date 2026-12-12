@@ -1,5 +1,8 @@
 <script setup lang="ts">
-withDefaults(defineProps<{ modelValue: boolean; title?: string }>(), { title: "" });
+withDefaults(defineProps<{ modelValue: boolean; title?: string; maxWidth?: string }>(), {
+  title: "",
+  maxWidth: "420px",
+});
 const emit = defineEmits<{ (e: "update:modelValue", value: boolean): void }>();
 
 function close() {
@@ -10,7 +13,7 @@ function close() {
 <template>
   <Teleport to="body">
     <div v-if="modelValue" class="overlay" @click.self="close">
-      <div class="dialog" role="dialog" aria-modal="true">
+      <div class="dialog" role="dialog" aria-modal="true" :style="{ maxWidth }">
         <div class="header">
           <h2>{{ title }}</h2>
           <button class="icon-btn" type="button" :aria-label="'close'" @click="close">✕</button>
@@ -36,7 +39,6 @@ function close() {
 }
 .dialog {
   width: 100%;
-  max-width: 420px;
   max-height: calc(100vh - 2rem);
   overflow-y: auto;
   background: var(--surface, var(--bg));

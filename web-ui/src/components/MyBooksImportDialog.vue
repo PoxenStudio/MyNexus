@@ -113,7 +113,12 @@ function close() {
 </script>
 
 <template>
-  <AppDialog :model-value="modelValue" :title="t('books.mybooksDialogTitle')" class="mb-dialog" @update:model-value="close">
+  <AppDialog
+    :model-value="modelValue"
+    :title="t('books.mybooksDialogTitle')"
+    max-width="640px"
+    @update:model-value="close"
+  >
     <div class="mb-search">
       <input
         v-model="query"
@@ -183,9 +188,6 @@ function close() {
 </template>
 
 <style scoped>
-.mb-dialog {
-  max-width: 640px !important;
-}
 .mb-search {
   display: flex;
   gap: 0.5rem;
