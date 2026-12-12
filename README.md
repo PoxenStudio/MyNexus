@@ -26,6 +26,30 @@
 
 ![Chat](docs/mindmap.webp)
 
+## 快速开始
+
+新建一个 `docker-compose.yml`：
+
+```yaml
+services:
+  mynexus:
+    image: poxenstudio/mynexus:latest
+    ports:
+      - "3000:80"
+    volumes:
+      - ./data:/data
+      - ./config:/config
+    restart: unless-stopped
+```
+
+然后启动：
+
+```bash
+OPENAI_API_KEY=sk-xxx docker compose up -d
+```
+
+浏览器访问 http://localhost:3000，默认管理员账号 `admin` / `admin`，首次登录后请修改密码。首次启动会自动在 `./config` 下生成 `config.yaml`，数据库、向量库、上传文件都保存在 `./data`，删除容器不会丢失数据。没有 OpenAI Key 时服务也能启动，只是问答与总结功能不可用；使用 Ollama 或其它兼容服务见下文配置表。
+
 ## 项目简介
 
 MyNexus 将 EPUB / 文本型 PDF / TXT 电子书导入后，自动完成解析、清洗、分块、向量化，构建可检索、可问答（RAG）的书籍知识库，并配套一个管理后台用于查看书籍、任务处理状态与 API Token 管理，服务于 MyBooks/MyReader 生态。PDF 按页面文字块和坐标提取文本，并尝试按栏排列；目前整份 PDF 作为一个章节，扫描版 PDF（需要 OCR）不支持。
