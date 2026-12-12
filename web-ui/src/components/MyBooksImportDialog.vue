@@ -309,7 +309,7 @@ function close() {
 .mb-chip {
   font-size: 0.7rem;
   padding: 1px 6px;
-  border-radius: 10px;
+  border-radius: var(--radius-pill);
   background: var(--primary, #3b82f6);
   color: #fff;
 }

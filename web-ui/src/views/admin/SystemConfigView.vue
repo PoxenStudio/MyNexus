@@ -538,8 +538,9 @@ fieldset {
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
   padding: 1rem 1.25rem 1.25rem;
 }
 legend {
@@ -569,13 +570,17 @@ select {
 }
 button.primary {
   align-self: flex-start;
-  padding: 0.5rem 1.25rem;
-  border-radius: 6px;
+  padding: 10px 20px;
+  border-radius: var(--radius-pill);
   border: none;
-  background: var(--accent);
-  color: white;
+  background: var(--primary);
+  color: var(--on-primary);
   cursor: pointer;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 500;
+}
+button.primary:hover {
+  background: var(--primary-active);
 }
 button.primary:disabled {
   opacity: 0.6;

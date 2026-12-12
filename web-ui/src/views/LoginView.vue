@@ -87,8 +87,10 @@ async function onSubmit() {
   flex-direction: column;
   gap: 1rem;
   padding: 2rem;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow);
 }
 .brand {
   display: flex;
@@ -152,13 +154,17 @@ input {
   opacity: 1;
 }
 button {
-  padding: 0.5rem 0.6rem;
-  border-radius: 6px;
+  padding: 10px 20px;
+  border-radius: var(--radius-pill);
   border: none;
-  background: var(--accent);
-  color: white;
+  background: var(--primary);
+  color: var(--on-primary);
   cursor: pointer;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 500;
+}
+button:hover {
+  background: var(--primary-active);
 }
 .error {
   color: #d33;

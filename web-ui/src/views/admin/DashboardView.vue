@@ -156,8 +156,9 @@ onMounted(load);
   gap: 1.5rem;
 }
 .panel {
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
   padding: 1rem 1.25rem;
 }
 .panel h2 {
@@ -198,8 +199,8 @@ onMounted(load);
   font: inherit;
 }
 .range-switch button.active {
-  background: var(--accent);
-  color: white;
+  background: var(--primary);
+  color: var(--on-primary);
 }
 .token-summary {
   display: grid;
@@ -208,8 +209,9 @@ onMounted(load);
   margin-bottom: 1rem;
 }
 .token-panel {
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
   padding: 1rem 1.25rem;
 }
 .token-panel h3 {

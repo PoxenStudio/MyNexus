@@ -88,8 +88,9 @@ onMounted(load);
 
 <style scoped>
 .create-box {
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
   padding: 1rem 1.25rem;
   margin: 1rem 0 1.5rem;
 }
@@ -137,11 +138,14 @@ th, td {
   font-family: var(--mono);
 }
 button.ghost {
-  border: 1px solid var(--border);
+  border: 1px solid var(--hairline-strong);
   background: transparent;
-  padding: 0.3rem 0.6rem;
-  border-radius: 6px;
+  padding: 0.3rem 0.8rem;
+  border-radius: var(--radius-pill);
   cursor: pointer;
-  color: inherit;
+  color: var(--ink);
+}
+button.ghost:hover {
+  background: var(--surface-hover);
 }
 </style>

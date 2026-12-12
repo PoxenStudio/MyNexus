@@ -531,8 +531,9 @@ onMounted(async () => {
   margin-top: 0.6rem;
 }
 .citation-card {
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
   background: var(--surface, #fff);
   box-shadow: var(--elevation-1, 0 1px 2px rgba(0, 0, 0, 0.06));
   overflow: hidden;
@@ -637,8 +638,8 @@ onMounted(async () => {
   padding: 0;
   border-radius: 50%;
   border: none;
-  background: var(--accent);
-  color: white;
+  background: var(--primary);
+  color: var(--on-primary);
   cursor: pointer;
 }
 .composer-send:disabled {

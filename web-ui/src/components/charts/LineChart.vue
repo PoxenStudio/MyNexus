@@ -28,7 +28,7 @@ const props = withDefaults(
   { expectedDays: 0 },
 );
 
-const COLORS = ["#3b82f6", "#22c55e", "#f59e0b", "#ef4444", "#06b6d4"];
+const COLORS = ["#292524", "#777169", "#a8a29e", "#4e4e4e", "#d6d3d1", "#0c0a09"];
 
 function isoDatesBetween(from: Date, to: Date): string[] {
   const out: string[] = [];

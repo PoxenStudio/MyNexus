@@ -8,7 +8,7 @@ const props = defineProps<{
 // Series palette — #003153 (this app's Prussian-blue accent) first, then a
 // small set of distinguishable, similarly muted cool/semantic tones instead
 // of anything bright/playful.
-const COLORS = ["#003153", "#3b82f6", "#22c55e", "#f59e0b", "#ef4444", "#06b6d4"];
+const COLORS = ["#292524", "#777169", "#a8a29e", "#4e4e4e", "#d6d3d1", "#0c0a09"];
 
 const max = computed(() => Math.max(1, ...props.data.map((d) => d.value)));
 </script>

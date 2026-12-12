@@ -199,8 +199,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .mindmap-wrap {
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
   background: var(--surface);
   overflow: hidden;
   margin-top: 0.5rem;

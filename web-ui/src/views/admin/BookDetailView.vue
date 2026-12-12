@@ -844,8 +844,9 @@ onUnmounted(() => {
 }
 .keyword-card {
   padding: 1rem 1.25rem;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
 }
 .keyword-card h2 {
   margin: 0 0 0.75rem;
@@ -921,21 +922,21 @@ onUnmounted(() => {
   margin-top: 0.75rem;
 }
 .transfer-actions button {
-  padding: 0.35rem 0.8rem;
-  border-radius: 6px;
+  padding: 0.35rem 0.9rem;
+  border-radius: var(--radius-pill);
   cursor: pointer;
   font: inherit;
   font-size: 0.85rem;
 }
 .transfer-actions .primary {
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: var(--on-accent, #fff);
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
 }
 .transfer-actions .ghost-btn {
-  border: 1px solid var(--border);
+  border: 1px solid var(--hairline-strong);
   background: transparent;
-  color: inherit;
+  color: var(--ink);
 }
 .transfer-success {
   margin: 0;
@@ -956,8 +957,9 @@ onUnmounted(() => {
 .summary-section {
   margin: 1.5rem 0;
   padding: 1rem 1.25rem;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
 }
 .summary-section-summary {
   display: flex;
@@ -1130,8 +1132,9 @@ onUnmounted(() => {
   to { transform: rotate(360deg); }
 }
 .chapter-card {
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
   background: var(--surface, #fff);
   box-shadow: var(--elevation-1, 0 1px 2px rgba(0, 0, 0, 0.06));
   overflow: hidden;
@@ -1185,17 +1188,17 @@ onUnmounted(() => {
    AdminAccountView.vue/UsersView.vue) rather than an outlined ghost button. */
 button.primary {
   border: none;
-  background: var(--accent);
-  padding: 0.35rem 0.8rem;
-  border-radius: 6px;
+  background: var(--primary);
+  padding: 0.35rem 0.9rem;
+  border-radius: var(--radius-pill);
   cursor: pointer;
-  color: white;
+  color: var(--on-primary);
   font-size: 0.85rem;
-  font-weight: 600;
+  font-weight: 500;
   transition: background-color 0.15s ease;
 }
 button.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 85%, black);
+  background: var(--primary-active);
 }
 button.primary:disabled {
   opacity: 0.5;
@@ -1217,8 +1220,9 @@ button.primary:disabled {
 .token-card {
   margin: 1.5rem 0;
   padding: 1rem 1.25rem;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
 }
 .token-card h2 {
   margin: 0 0 0.75rem;

@@ -57,38 +57,47 @@ function onConfirm() {
 
 <style scoped>
 .message {
-  margin: 0 0 1.25rem;
+  margin: 0 0 var(--space-md);
+  color: var(--text);
   line-height: 1.6;
   white-space: pre-wrap;
 }
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 0.5rem;
+  gap: var(--space-xs);
+}
+button.ghost,
+button.primary,
+button.danger {
+  padding: 9px 19px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 button.ghost {
-  border: 1px solid var(--border);
+  border: 1px solid var(--hairline-strong);
   background: transparent;
-  padding: 0.4rem 1rem;
-  border-radius: 6px;
-  cursor: pointer;
-  color: inherit;
-  font-size: 0.85rem;
+  color: var(--ink);
+}
+button.ghost:hover {
+  background: var(--surface-hover);
 }
 button.primary,
 button.danger {
   border: none;
-  padding: 0.4rem 1rem;
-  border-radius: 6px;
-  cursor: pointer;
-  font-weight: 600;
-  font-size: 0.85rem;
-  color: white;
+  color: var(--on-primary);
 }
 button.primary {
-  background: var(--accent);
+  background: var(--primary);
+}
+button.primary:hover {
+  background: var(--primary-active);
 }
 button.danger {
-  background: #d33;
+  background: var(--error);
+  color: #ffffff;
 }
 </style>

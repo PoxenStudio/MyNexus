@@ -31,36 +31,92 @@
   font-display: swap;
 }
 
+/* Raw design tokens. Every colour, radius and spacing value in the app is
+   derived from this block — components reference the alias tokens below
+   instead of hardcoding values, so a palette change stays in one place. */
 :root {
-  --text: #2b2830;
-  --text-h: #08060d;
-  --bg: #fff;
-  --border: #e5e4e7;
-  --code-bg: #f4f3ec;
-  /* Prussian blue — professional/cool-toned accent (replaces an earlier
-     purple that read as too playful for a business tool). Dark-mode uses a
-     lighter steel-blue in the same hue family, since this navy is too close
-     to black to read as text there — see the dark-mode blocks below. */
-  --accent: #003153;
-  --accent-bg: rgba(0, 49, 83, 0.08);
-  --accent-border: rgba(0, 49, 83, 0.35);
-  --social-bg: rgba(244, 243, 236, 0.5);
-  --shadow:
-    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
+  --canvas: #f5f5f5;
+  --canvas-soft: #fafafa;
+  --canvas-deep: #0c0a09;
+  --surface-card: #ffffff;
+  --surface-strong: #f0efed;
+  --surface-dark: #0c0a09;
+  --surface-dark-elevated: #1c1917;
 
-  /* Material-ish surface tokens for the app shell (header/drawer/footer). */
-  --surface: #fff;
-  --surface-variant: #f7f6f9;
-  --surface-hover: rgba(8, 6, 13, 0.05);
-  --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.06);
-  --elevation-2: 0 3px 6px rgba(0, 0, 0, 0.1), 0 2px 4px rgba(0, 0, 0, 0.06);
+  --ink: #0c0a09;
+  --body: #4e4e4e;
+  --body-strong: #292524;
+  --muted: #777169;
+  --muted-soft: #a8a29e;
 
-  --sans: 'MiSans', system-ui, 'Segoe UI', Roboto, sans-serif;
-  --heading: 'MiSans', system-ui, 'Segoe UI', Roboto, sans-serif;
+  --hairline: #e7e5e4;
+  --hairline-soft: #f0efed;
+  --hairline-strong: #d6d3d1;
+
+  --primary: #292524;
+  --primary-active: #0c0a09;
+  --on-primary: #ffffff;
+
+  --accent-bg: rgba(12, 10, 9, 0.05);
+  --accent-border: rgba(12, 10, 9, 0.24);
+  --surface-hover: rgba(12, 10, 9, 0.05);
+  --social-bg: rgba(240, 239, 237, 0.6);
+
+  --gradient-mint: #a7e5d3;
+  --gradient-peach: #f4c5a8;
+  --gradient-lavender: #c8b8e0;
+  --gradient-sky: #a8c8e8;
+  --gradient-rose: #e8b8c4;
+
+  --success: #16a34a;
+  --error: #dc2626;
+
+  /* Component aliases. These resolve through the raw tokens above, so a
+     theme only needs to override the raw values (see the dark blocks). */
+  --text: var(--body);
+  --text-h: var(--ink);
+  --text-muted: var(--muted);
+  --bg: var(--canvas);
+  --surface: var(--surface-card);
+  --surface-variant: var(--canvas-soft);
+  --border: var(--hairline);
+  --border-soft: var(--hairline-soft);
+  --border-strong: var(--hairline-strong);
+  --code-bg: var(--surface-strong);
+  --accent: var(--ink);
+
+  --shadow: 0 4px 16px rgba(0, 0, 0, 0.04);
+  --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --elevation-2: 0 4px 16px rgba(0, 0, 0, 0.06);
+
+  --radius-none: 0px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-xxl: 24px;
+  --radius-pill: 9999px;
+
+  --space-xxs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-base: 16px;
+  --space-md: 20px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-xxl: 48px;
+  --space-section: 96px;
+
+  /* Display is a light serif; CJK falls through to MiSans because the serif
+     faces listed ahead of it carry no CJK glyphs. */
+  --sans: 'Inter', 'MiSans', system-ui, 'Segoe UI', Roboto, sans-serif;
+  --display: 'EB Garamond', 'Times New Roman', 'MiSans', serif;
+  --heading: var(--display);
   --mono: ui-monospace, Consolas, monospace;
 
-  font: 16px/145% var(--sans);
-  letter-spacing: 0.18px;
+  font: 400 16px/1.5 var(--sans);
+  letter-spacing: 0.16px;
   color-scheme: light dark;
   color: var(--text);
   background: var(--bg);
@@ -70,74 +126,102 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Dark theme is not part of the reference design; it reuses the same
+   near-black canvas tokens the design reserves for dark bands. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --text: #fff;
-    --text-h: #f3f4f6;
-    --bg: #16171d;
-    --border: #2e303a;
-    --code-bg: #1f2028;
-    /* Steel blue — same professional hue family as light mode's Prussian
-       blue (#003153), lightened so it actually reads as text against this
-       near-black background (the raw navy would be nearly invisible here). */
-    --accent: #5b9bd5;
-    --accent-bg: rgba(91, 155, 213, 0.15);
-    --accent-border: rgba(91, 155, 213, 0.5);
-    --social-bg: rgba(47, 48, 58, 0.5);
-    --shadow:
-      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
+    --canvas: #0c0a09;
+    --canvas-soft: #161412;
+    --surface-card: #1c1917;
+    --surface-strong: #292524;
 
-    --surface: #1c1e26;
-    --surface-variant: #202230;
-    --surface-hover: rgba(255, 255, 255, 0.06);
-    --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.25);
-    --elevation-2: 0 3px 6px rgba(0, 0, 0, 0.35), 0 2px 4px rgba(0, 0, 0, 0.25);
+    --ink: #ffffff;
+    --body: #d6d3d1;
+    --body-strong: #f5f5f5;
+    --muted: #a8a29e;
+    --muted-soft: #777169;
+
+    --hairline: #292524;
+    --hairline-soft: #1c1917;
+    --hairline-strong: #44403c;
+
+    --primary: #f5f5f5;
+    --primary-active: #ffffff;
+    --on-primary: #0c0a09;
+
+    --accent-bg: rgba(245, 245, 245, 0.08);
+    --accent-border: rgba(245, 245, 245, 0.28);
+    --surface-hover: rgba(245, 245, 245, 0.07);
+    --social-bg: rgba(41, 37, 36, 0.6);
+
+    --shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+    --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --elevation-2: 0 4px 16px rgba(0, 0, 0, 0.45);
   }
 }
 
-/* Explicit overrides for the user's chosen theme (see stores/theme.ts). These
-   have higher specificity than the prefers-color-scheme block above so they
-   win regardless of OS setting once the user has picked one manually. */
+/* Explicit overrides for the user's chosen theme — higher specificity than
+   the prefers-color-scheme block, so a manual pick wins over the OS. */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --text: #fff;
-  --text-h: #f3f4f6;
-  --bg: #16171d;
-  --border: #2e303a;
-  --code-bg: #1f2028;
-  --accent: #5b9bd5;
-  --accent-bg: rgba(91, 155, 213, 0.15);
-  --accent-border: rgba(91, 155, 213, 0.5);
-  --social-bg: rgba(47, 48, 58, 0.5);
-  --shadow:
-    rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
+  --canvas: #0c0a09;
+  --canvas-soft: #161412;
+  --surface-card: #1c1917;
+  --surface-strong: #292524;
 
-  --surface: #1c1e26;
-  --surface-variant: #202230;
-  --surface-hover: rgba(255, 255, 255, 0.06);
-  --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.25);
-  --elevation-2: 0 3px 6px rgba(0, 0, 0, 0.35), 0 2px 4px rgba(0, 0, 0, 0.25);
+  --ink: #ffffff;
+  --body: #d6d3d1;
+  --body-strong: #f5f5f5;
+  --muted: #a8a29e;
+  --muted-soft: #777169;
+
+  --hairline: #292524;
+  --hairline-soft: #1c1917;
+  --hairline-strong: #44403c;
+
+  --primary: #f5f5f5;
+  --primary-active: #ffffff;
+  --on-primary: #0c0a09;
+
+  --accent-bg: rgba(245, 245, 245, 0.08);
+  --accent-border: rgba(245, 245, 245, 0.28);
+  --surface-hover: rgba(245, 245, 245, 0.07);
+  --social-bg: rgba(41, 37, 36, 0.6);
+
+  --shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --elevation-2: 0 4px 16px rgba(0, 0, 0, 0.45);
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --text: #2b2830;
-  --text-h: #08060d;
-  --bg: #fff;
-  --border: #e5e4e7;
-  --code-bg: #f4f3ec;
-  --accent: #003153;
-  --accent-bg: rgba(0, 49, 83, 0.08);
-  --accent-border: rgba(0, 49, 83, 0.35);
-  --social-bg: rgba(244, 243, 236, 0.5);
-  --shadow:
-    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
+  --canvas: #f5f5f5;
+  --canvas-soft: #fafafa;
+  --surface-card: #ffffff;
+  --surface-strong: #f0efed;
 
-  --surface: #fff;
-  --surface-variant: #f7f6f9;
-  --surface-hover: rgba(8, 6, 13, 0.05);
-  --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.06);
-  --elevation-2: 0 3px 6px rgba(0, 0, 0, 0.1), 0 2px 4px rgba(0, 0, 0, 0.06);
+  --ink: #0c0a09;
+  --body: #4e4e4e;
+  --body-strong: #292524;
+  --muted: #777169;
+  --muted-soft: #a8a29e;
+
+  --hairline: #e7e5e4;
+  --hairline-soft: #f0efed;
+  --hairline-strong: #d6d3d1;
+
+  --primary: #292524;
+  --primary-active: #0c0a09;
+  --on-primary: #ffffff;
+
+  --accent-bg: rgba(12, 10, 9, 0.05);
+  --accent-border: rgba(12, 10, 9, 0.24);
+  --surface-hover: rgba(12, 10, 9, 0.05);
+  --social-bg: rgba(240, 239, 237, 0.6);
+
+  --shadow: 0 4px 16px rgba(0, 0, 0, 0.04);
+  --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --elevation-2: 0 4px 16px rgba(0, 0, 0, 0.06);
 }
 
 * {
@@ -146,49 +230,99 @@
 
 body {
   margin: 0;
+  background: var(--bg);
 }
 
 #app {
   min-height: 100svh;
 }
 
+/* Display type stays at weight 300 — the light weight is the whole voice of
+   the system; bolding it turns an editorial page head into marketing copy. */
 h1,
-h2 {
-  font-family: var(--heading);
-  font-weight: 500;
+h2,
+h3 {
   color: var(--text-h);
-}
-
-h1 {
-  font-size: 1.5rem;
-  letter-spacing: -0.02em;
   margin: 0 0 1rem;
 }
+h1 {
+  font-family: var(--display);
+  font-size: 2.25rem;
+  font-weight: 300;
+  line-height: 1.17;
+  letter-spacing: -0.36px;
+}
 h2 {
-  font-size: 1.1rem;
-  line-height: 118%;
-  letter-spacing: -0.24px;
-  margin: 0 0 8px;
+  font-family: var(--sans);
+  font-size: 1.25rem;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0;
+}
+h3 {
+  font-family: var(--sans);
+  font-size: 1.125rem;
+  font-weight: 500;
+  line-height: 1.44;
+  letter-spacing: 0.18px;
+  margin-bottom: 0.5rem;
 }
 p {
   margin: 0;
+}
+
+@media (max-width: 640px) {
+  h1 {
+    font-size: 2rem;
+    letter-spacing: -0.32px;
+  }
 }
 
 code,
 .counter {
   font-family: var(--mono);
   display: inline-flex;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   color: var(--text-h);
 }
 
 code {
   font-size: 15px;
-  line-height: 135%;
+  line-height: 1.35;
   padding: 4px 8px;
   background: var(--code-bg);
 }
 
 button {
   font: inherit;
+}
+
+/* Form controls share one shape: white surface, hairline-strong outline,
+   8px radius, 44px minimum height, ink focus ring. :where() keeps the
+   specificity at zero so each view's own density overrides still win. */
+input:where(:not([type="checkbox"], [type="radio"], [type="file"], [type="range"])),
+select,
+textarea {
+  font: inherit;
+  font-size: 15px;
+  letter-spacing: 0.15px;
+  color: var(--text-h);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+  min-height: 44px;
+}
+
+input:where(:not([type="checkbox"], [type="radio"], [type="file"], [type="range"])):focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--text-h);
+  box-shadow: inset 0 0 0 1px var(--text-h);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted-soft);
 }

@@ -209,7 +209,7 @@ async function onLogout() {
 
 <style scoped>
 .shell {
-  --app-bar-height: 56px;
+  --app-bar-height: 64px;
   --drawer-width: 220px;
   --drawer-width-collapsed: 64px;
   --footer-height: 40px;
@@ -217,9 +217,11 @@ async function onLogout() {
   min-height: 100svh;
   display: flex;
   flex-direction: column;
+  background: var(--bg);
 }
 
-/* App bar (top) */
+/* App bar (top) — flat canvas band separated by a hairline, matching the
+   reference nav: no shadow, the divider carries the edge. */
 .app-bar {
   height: var(--app-bar-height);
   flex-shrink: 0;
@@ -227,10 +229,9 @@ async function onLogout() {
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0 1rem;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  box-shadow: var(--elevation-1);
+  padding: 0 var(--space-lg);
+  background: var(--canvas);
+  border-bottom: 1px solid var(--hairline);
   position: sticky;
   top: 0;
   z-index: 20;
@@ -291,14 +292,14 @@ async function onLogout() {
 }
 .lang-dropdown {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   right: 0;
-  min-width: 96px;
+  min-width: 104px;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: var(--elevation-2);
-  padding: 0.25rem;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  padding: var(--space-xxs);
   display: flex;
   flex-direction: column;
   z-index: 30;
@@ -309,7 +310,7 @@ async function onLogout() {
   color: inherit;
   text-align: left;
   padding: 0.4rem 0.6rem;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   font-size: 0.85rem;
 }
@@ -317,7 +318,7 @@ async function onLogout() {
   background: var(--surface-hover);
 }
 .lang-option.active {
-  color: var(--accent);
+  color: var(--ink);
   font-weight: 600;
   background: var(--accent-bg);
 }
@@ -332,9 +333,9 @@ async function onLogout() {
 .drawer {
   width: var(--drawer-width);
   flex-shrink: 0;
-  background: var(--surface);
-  border-right: 1px solid var(--border);
-  padding: 0.75rem 0.5rem;
+  background: var(--canvas);
+  border-right: 1px solid var(--hairline);
+  padding: var(--space-sm) var(--space-xs);
   transition: width 0.18s ease;
   overflow-x: hidden;
   position: sticky;
@@ -353,7 +354,7 @@ async function onLogout() {
   gap: 0.25rem;
   padding: 0.5rem 0.25rem 1rem;
   margin-bottom: 0.5rem;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--hairline);
   text-align: center;
 }
 .brand-mark {
@@ -373,26 +374,30 @@ async function onLogout() {
 nav {
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: var(--space-xxs);
 }
 .nav-item {
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.6rem 0.75rem;
-  border-radius: 20px;
+  padding: 0.55rem 0.9rem;
+  border-radius: var(--radius-pill);
   color: var(--text);
   text-decoration: none;
   white-space: nowrap;
-  font-size: 0.9rem;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 .nav-item:hover {
   background: var(--surface-hover);
+  color: var(--text-h);
 }
 .nav-item.router-link-exact-active {
-  background: rgba(120, 120, 128, 0.55);
-  color: #fff;
-  font-weight: 600;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 500;
 }
 .shell.drawer-collapsed .nav-label {
   display: none;
@@ -435,7 +440,7 @@ nav {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 1.5rem 2rem;
+  padding: var(--space-lg) var(--space-xl);
 }
 
 /* Footer */
@@ -445,12 +450,12 @@ nav {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 1.5rem;
-  padding: 0 1rem;
-  font-size: 0.78rem;
-  opacity: 0.65;
-  border-top: 1px solid var(--border);
-  background: var(--surface);
+  gap: var(--space-lg);
+  padding: 0 var(--space-lg);
+  font-size: 13px;
+  color: var(--muted);
+  border-top: 1px solid var(--hairline);
+  background: var(--canvas);
 }
 
 @media (max-width: 720px) {

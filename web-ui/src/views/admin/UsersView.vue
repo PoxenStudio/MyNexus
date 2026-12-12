@@ -236,13 +236,17 @@ async function onResetPassword() {
 
 <style scoped>
 button.primary {
-  padding: 0.5rem 1rem;
-  border-radius: 6px;
+  padding: 10px 20px;
+  border-radius: var(--radius-pill);
   border: none;
-  background: var(--accent);
-  color: white;
+  background: var(--primary);
+  color: var(--on-primary);
   cursor: pointer;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 500;
+}
+button.primary:hover {
+  background: var(--primary-active);
 }
 /* Spacing for the page-top trigger button only — kept off the shared
    .primary class so it doesn't stretch the dialog's Cancel/Create row
@@ -283,12 +287,15 @@ input {
   color: inherit;
 }
 button.ghost {
-  border: 1px solid var(--border);
+  border: 1px solid var(--hairline-strong);
   background: transparent;
-  padding: 0.3rem 0.6rem;
-  border-radius: 6px;
+  padding: 0.3rem 0.8rem;
+  border-radius: var(--radius-pill);
   cursor: pointer;
-  color: inherit;
+  color: var(--ink);
+}
+button.ghost:hover {
+  background: var(--surface-hover);
 }
 .user-form {
   display: flex;

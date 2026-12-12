@@ -315,8 +315,8 @@ onMounted(load);
   gap: 0.35rem;
   margin: 1rem 0;
   padding: 1.5rem;
-  border: 1.5px dashed var(--border);
-  border-radius: 12px;
+  border: 1.5px dashed var(--hairline-strong);
+  border-radius: var(--radius-xl);
   background: var(--surface, transparent);
   text-align: center;
   cursor: pointer;
@@ -423,12 +423,15 @@ th, td {
   gap: 0.4rem;
 }
 button.ghost {
-  border: 1px solid var(--border);
+  border: 1px solid var(--hairline-strong);
   background: transparent;
-  padding: 0.3rem 0.6rem;
-  border-radius: 6px;
+  padding: 0.3rem 0.8rem;
+  border-radius: var(--radius-pill);
   cursor: pointer;
-  color: inherit;
+  color: var(--ink);
+}
+button.ghost:hover {
+  background: var(--surface-hover);
 }
 button.ghost.danger {
   color: #dc2626;
@@ -447,7 +450,7 @@ button.ghost:disabled {
 }
 .book-card {
   position: relative;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   overflow: hidden;
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
@@ -474,7 +477,7 @@ button.ghost:disabled {
   display: block;
   aspect-ratio: 2 / 3;
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: #e5e7eb;
   position: relative;
 }

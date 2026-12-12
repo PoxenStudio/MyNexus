@@ -30,47 +30,57 @@ function close() {
 .overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: rgba(12, 10, 9, 0.4);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 100;
-  padding: 1rem;
+  padding: var(--space-base);
 }
 .dialog {
   width: 100%;
   max-height: calc(100vh - 2rem);
   overflow-y: auto;
-  background: var(--surface, var(--bg));
-  border-radius: 12px;
-  box-shadow: var(--elevation-2, var(--shadow));
-  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow);
+  border: 1px solid var(--hairline);
 }
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1rem 1.25rem;
-  border-bottom: 1px solid var(--border);
+  gap: var(--space-sm);
+  padding: var(--space-md) var(--space-lg);
+  border-bottom: 1px solid var(--hairline-soft);
 }
 .header h2 {
   margin: 0;
-  font-size: 1.05rem;
+  font-family: var(--sans);
+  font-size: 1.25rem;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0;
+  color: var(--text-h);
 }
 .icon-btn {
   border: none;
   background: transparent;
-  color: var(--text);
+  color: var(--muted);
   cursor: pointer;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-pill);
   font-size: 0.9rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .icon-btn:hover {
-  background: var(--surface-hover, rgba(0, 0, 0, 0.06));
+  background: var(--surface-hover);
+  color: var(--text-h);
 }
 .body {
-  padding: 1.25rem;
+  padding: var(--space-lg);
 }
 </style>

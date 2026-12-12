@@ -11,18 +11,23 @@ defineProps<{ label: string; value: number | string }>();
 
 <style scoped>
 .stat-card {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 1rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
+  padding: var(--space-lg);
   min-width: 140px;
 }
 .value {
-  font-size: 1.75rem;
-  font-weight: 700;
+  font-family: var(--display);
+  font-size: 2rem;
+  font-weight: 300;
+  line-height: 1.13;
+  letter-spacing: -0.32px;
+  color: var(--text-h);
 }
 .label {
-  font-size: 0.85rem;
-  opacity: 0.7;
-  margin-top: 0.25rem;
+  font-size: 14px;
+  color: var(--muted);
+  margin-top: var(--space-xxs);
 }
 </style>

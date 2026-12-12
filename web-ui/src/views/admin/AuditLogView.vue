@@ -98,11 +98,14 @@ th, td {
   font-size: 0.8rem;
 }
 button.ghost {
-  border: 1px solid var(--border);
+  border: 1px solid var(--hairline-strong);
   background: transparent;
-  padding: 0.3rem 0.6rem;
-  border-radius: 6px;
+  padding: 0.3rem 0.8rem;
+  border-radius: var(--radius-pill);
   cursor: pointer;
-  color: inherit;
+  color: var(--ink);
+}
+button.ghost:hover {
+  background: var(--surface-hover);
 }
 </style>

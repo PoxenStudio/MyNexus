@@ -132,8 +132,9 @@ async function onSubmitPassword() {
   gap: 1rem;
   margin: 1rem 0;
   padding: 1.25rem;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xl);
 }
 .card h2 {
   font-size: 1rem;
@@ -197,25 +198,32 @@ async function onSubmitPassword() {
 }
 button.primary {
   align-self: flex-start;
-  padding: 0.5rem 1rem;
-  border-radius: 6px;
+  padding: 10px 20px;
+  border-radius: var(--radius-pill);
   border: none;
-  background: var(--accent);
-  color: white;
+  background: var(--primary);
+  color: var(--on-primary);
   cursor: pointer;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 500;
+}
+button.primary:hover {
+  background: var(--primary-active);
 }
 button.primary:disabled {
   opacity: 0.6;
   cursor: default;
 }
 button.ghost {
-  padding: 0.5rem 1rem;
-  border-radius: 6px;
-  border: 1px solid var(--border);
+  padding: 0.5rem 1.1rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline-strong);
   background: transparent;
-  color: inherit;
+  color: var(--ink);
   cursor: pointer;
+}
+button.ghost:hover {
+  background: var(--surface-hover);
 }
 .password-form {
   display: flex;
