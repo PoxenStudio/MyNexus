@@ -1,22 +1,47 @@
 <script setup lang="ts">
-withDefaults(defineProps<{ modelValue: boolean; title?: string; maxWidth?: string }>(), {
+import { onBeforeUnmount, useId, watch } from "vue";
+import { useI18n } from "vue-i18n";
+
+const props = withDefaults(defineProps<{ modelValue: boolean; title?: string; maxWidth?: string }>(), {
   title: "",
   maxWidth: "420px",
 });
 const emit = defineEmits<{ (e: "update:modelValue", value: boolean): void }>();
+const { t } = useI18n();
+const titleId = useId();
 
 function close() {
   emit("update:modelValue", false);
 }
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape") close();
+}
+
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (open) {
+      document.addEventListener("keydown", onKeydown);
+    } else {
+      document.removeEventListener("keydown", onKeydown);
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  document.removeEventListener("keydown", onKeydown);
+});
 </script>
 
 <template>
   <Teleport to="body">
     <div v-if="modelValue" class="overlay" @click.self="close">
-      <div class="dialog" role="dialog" aria-modal="true" :style="{ maxWidth }">
+      <div class="dialog" role="dialog" aria-modal="true" :aria-labelledby="titleId" :style="{ maxWidth }">
         <div class="header">
-          <h2>{{ title }}</h2>
-          <button class="icon-btn" type="button" :aria-label="'close'" @click="close">✕</button>
+          <h2 :id="titleId">{{ title }}</h2>
+          <button class="icon-btn" type="button" :aria-label="t('common.close')" @click="close">✕</button>
         </div>
         <div class="body">
           <slot />

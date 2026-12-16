@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import * as chatApi from "../api/chat";
@@ -7,7 +7,8 @@ import * as booksApi from "../api/books";
 import AppIcon from "../components/AppIcon.vue";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
 import MarkdownContent from "../components/MarkdownContent.vue";
-import MindmapView from "../components/MindmapView.vue";
+
+const MindmapView = defineAsyncComponent(() => import("../components/MindmapView.vue"));
 
 const { t } = useI18n();
 const route = useRoute();
@@ -26,9 +27,37 @@ const activeSessionId = ref<string | null>(null);
 // opened for one book (see openReadingSession) stays scoped to it.
 const activeBookIds = ref<string[]>([]);
 const messages = ref<ChatMessage[]>([]);
+const messagesRef = ref<HTMLElement | null>(null);
 const input = ref("");
 const sending = ref(false);
 const loadingSessions = ref(true);
+let activeController: AbortController | null = null;
+let streamRequestId = 0;
+
+function parseToolMindmap(toolResult?: chatApi.ToolResult): { title: string; markdown: string } | undefined {
+  if (!toolResult || toolResult.tool_name !== "generate_mindmap") return undefined;
+  try {
+    const parsed = JSON.parse(toolResult.result_json) as { title?: string; markdown?: string };
+    return { title: parsed.title || t("mindmap.defaultTitle"), markdown: parsed.markdown || "" };
+  } catch {
+    return undefined;
+  }
+}
+
+function scrollToBottom() {
+  void nextTick(() => {
+    if (messagesRef.value) {
+      messagesRef.value.scrollTop = messagesRef.value.scrollHeight;
+    }
+  });
+}
+
+function stopGenerating() {
+  streamRequestId++;
+  activeController?.abort();
+  activeController = null;
+  sending.value = false;
+}
 
 // Citations only carry book_id/chapter_id, not titles (see api/chat.ts) — this
 // caches resolved book details (title + chapter list) per book_id so each
@@ -99,14 +128,22 @@ async function loadSessions() {
 }
 
 async function openSession(id: string) {
-  activeSessionId.value = id;
+  stopGenerating();
   const detail = await chatApi.getSession(id);
+  activeSessionId.value = id;
   activeBookIds.value = detail.book_ids ?? [];
-  messages.value = detail.messages.map((m) => ({ role: m.role, content: m.content, citations: m.citations }));
+  messages.value = detail.messages.map((m) => ({
+    role: m.role,
+    content: m.content,
+    citations: m.citations,
+    mindmap: parseToolMindmap(m.tool_result),
+  }));
   detail.messages.forEach((m) => m.citations?.length && loadCitationBooks(m.citations));
+  scrollToBottom();
 }
 
 function newSession() {
+  stopGenerating();
   activeSessionId.value = null;
   activeBookIds.value = [];
   messages.value = [];
@@ -120,11 +157,9 @@ async function openReadingSession(bookId: string) {
   const sessionTitle = t("chat.readingSessionTitle", { title });
   const existing = sessions.value.find((s) => s.title === sessionTitle);
   if (existing) {
-    console.debug("[chat] reopen reading session", bookId, existing.id);
     await openSession(existing.id);
     return;
   }
-  console.debug("[chat] create reading session", bookId, title);
   newSession();
   activeBookIds.value = [bookId];
   input.value = t("chat.startReadingMessage", { title });
@@ -136,9 +171,10 @@ async function openReadingSession(bookId: string) {
 }
 
 function onComposerKeydown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
-    onSend();
+    void onSend();
   }
 }
 
@@ -146,10 +182,15 @@ async function onSend() {
   const text = input.value.trim();
   if (!text || sending.value) return;
 
+  const reqId = ++streamRequestId;
+  const controller = new AbortController();
+  activeController = controller;
+
   messages.value.push({ role: "user", content: text });
   messages.value.push({ role: "assistant", content: "" });
   input.value = "";
   sending.value = true;
+  scrollToBottom();
 
   try {
     const { sessionId } = await chatApi.streamCompletion(
@@ -157,37 +198,53 @@ async function onSend() {
       messages.value.slice(0, -1),
       activeBookIds.value,
       (delta) => {
+        if (reqId !== streamRequestId) return;
         messages.value[messages.value.length - 1].content += delta;
+        scrollToBottom();
       },
       (citations) => {
+        if (reqId !== streamRequestId) return;
         const msgIdx = messages.value.length - 1;
         messages.value[msgIdx].citations = citations;
         finalizeAssistantMessage(messages.value[msgIdx]);
         loadCitationBooks(citations);
       },
       (toolResult) => {
-        if (toolResult.tool_name !== "generate_mindmap") return;
-        try {
-          const parsed = JSON.parse(toolResult.result_json);
-          const msgIdx = messages.value.length - 1;
-          messages.value[msgIdx].mindmap = { title: parsed.title || "思维导图", markdown: parsed.markdown || "" };
-        } catch {
-          // ignore parse error
-        }
+        if (reqId !== streamRequestId) return;
+        const mindmap = parseToolMindmap(toolResult);
+        if (!mindmap) return;
+        const msgIdx = messages.value.length - 1;
+        messages.value[msgIdx].mindmap = mindmap;
       },
+      controller.signal,
     );
+    if (reqId !== streamRequestId) return;
     const last = messages.value[messages.value.length - 1];
     if (last.role === "assistant" && !last.citations?.length) stripCitationMarkers(last);
     if (!activeSessionId.value && sessionId) {
       activeSessionId.value = sessionId;
     }
     if (sessionId) await loadSessions();
-  } catch {
-    messages.value[messages.value.length - 1].content = t("chat.error");
+  } catch (err: unknown) {
+    if (reqId !== streamRequestId) return;
+    const aborted = err instanceof DOMException && err.name === "AbortError";
+    const last = messages.value[messages.value.length - 1];
+    if (aborted) {
+      if (!last.content) last.content = t("chat.aborted");
+    } else {
+      last.content = t("chat.error");
+    }
   } finally {
-    sending.value = false;
+    if (activeController === controller) {
+      activeController = null;
+    }
+    if (reqId === streamRequestId) {
+      sending.value = false;
+    }
   }
 }
+
+onBeforeUnmount(stopGenerating);
 
 const deleteDialogOpen = ref(false);
 const deleteTargetId = ref<string | null>(null);
@@ -299,7 +356,7 @@ onMounted(async () => {
     </aside>
 
     <div class="thread">
-      <div class="messages" :class="{ 'is-empty': !messages.length }">
+      <div ref="messagesRef" class="messages" :class="{ 'is-empty': !messages.length }">
         <div v-for="(m, i) in messages" :key="i" class="message" :class="m.role">
           <span v-if="m.role === 'assistant'" class="assistant-icon" :title="t('chat.assistant')">
             <span aria-hidden="true">✴</span>
@@ -341,9 +398,19 @@ onMounted(async () => {
           @keydown="onComposerKeydown"
         ></textarea>
         <button
+          v-if="sending"
+          class="composer-send composer-stop"
+          type="button"
+          :title="t('chat.stop')"
+          :aria-label="t('chat.stop')"
+          @click="stopGenerating"
+        >
+          <span class="stop-square" aria-hidden="true"></span>
+        </button>
+        <button
+          v-else
           class="composer-send"
           type="submit"
-          :disabled="sending"
           :title="t('chat.send')"
           :aria-label="t('chat.send')"
         >
@@ -667,8 +734,31 @@ onMounted(async () => {
   opacity: 0.6;
   cursor: default;
 }
+.composer-stop {
+  background: var(--danger, #e5484d);
+}
+.stop-square {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: currentColor;
+}
 .empty {
   opacity: 0.6;
   font-size: 0.9rem;
+}
+@media (max-width: 768px) {
+  .chat-page {
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .sessions {
+    width: 100%;
+    max-height: 160px;
+    padding-right: 0;
+    padding-bottom: 0.75rem;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
 }
 </style>

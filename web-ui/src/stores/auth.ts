@@ -22,6 +22,12 @@ export const useAuthStore = defineStore("auth", {
     fullAvatarUrl: (state) => (state.avatarUrl ? apiClient.defaults.baseURL + state.avatarUrl : ""),
   },
   actions: {
+    clearSession() {
+      this.username = null;
+      this.nickname = "";
+      this.role = "";
+      this.avatarUrl = "";
+    },
     async fetchMe() {
       try {
         const { username, nickname, role, avatar_url } = await authApi.me();
@@ -30,10 +36,7 @@ export const useAuthStore = defineStore("auth", {
         this.role = role;
         this.avatarUrl = avatar_url;
       } catch {
-        this.username = null;
-        this.nickname = "";
-        this.role = "";
-        this.avatarUrl = "";
+        this.clearSession();
       } finally {
         this.checked = true;
       }
@@ -43,13 +46,21 @@ export const useAuthStore = defineStore("auth", {
       this.username = result.username;
       this.role = result.role;
       this.checked = true;
+      // 登录后补充昵称与头像信息，失败时不阻断登录主流程。
+      try {
+        const { nickname, avatar_url } = await authApi.me();
+        this.nickname = nickname;
+        this.avatarUrl = avatar_url;
+      } catch {
+        // ignore profile hydration errors right after login
+      }
     },
     async logout() {
-      await authApi.logout();
-      this.username = null;
-      this.nickname = "";
-      this.role = "";
-      this.avatarUrl = "";
+      try {
+        await authApi.logout();
+      } finally {
+        this.clearSession();
+      }
     },
     async uploadAvatar(file: File) {
       const { avatar_url } = await authApi.uploadAvatar(file);

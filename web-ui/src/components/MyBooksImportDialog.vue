@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import AppDialog from "./AppDialog.vue";
+import { getApiError } from "../api/client";
 import { searchMyBooks, importFromMyBooks, type MyBooksSearchItem } from "../api/mybooks";
 
 const props = withDefaults(defineProps<{ modelValue: boolean }>(), {});
@@ -20,17 +21,30 @@ const loading = ref(false);
 const err = ref("");
 const importingId = ref<number | null>(null);
 const importedOk = ref(false);
+let closeTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearCloseTimer() {
+  if (closeTimer !== null) {
+    clearTimeout(closeTimer);
+    closeTimer = null;
+  }
+}
 
 watch(() => props.modelValue, (v) => {
   if (v) {
+    clearCloseTimer();
     query.value = "";
     books.value = [];
     total.value = 0;
     start.value = 0;
     err.value = "";
     importedOk.value = false;
+  } else {
+    clearCloseTimer();
   }
 });
+
+onBeforeUnmount(clearCloseTimer);
 
 async function doSearch() {
   const q = query.value.trim();
@@ -41,8 +55,8 @@ async function doSearch() {
     const resp = await searchMyBooks(q, start.value, size);
     books.value = resp.books;
     total.value = resp.total;
-  } catch (e: any) {
-    err.value = e?.response?.data?.error || e.message;
+  } catch (e: unknown) {
+    err.value = getApiError(e, t("books.mybooksNoResult"));
     books.value = [];
     total.value = 0;
   } finally {
@@ -50,10 +64,14 @@ async function doSearch() {
   }
 }
 
+function onSearchSubmit() {
+  start.value = 0;
+  void doSearch();
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key === "Enter") {
-    start.value = 0;
-    doSearch();
+    onSearchSubmit();
   }
 }
 
@@ -96,12 +114,14 @@ async function doImport(item: MyBooksSearchItem) {
   try {
     await importFromMyBooks(item.id, fmt, item.thumb || undefined);
     importedOk.value = true;
-    setTimeout(() => {
+    clearCloseTimer();
+    closeTimer = setTimeout(() => {
+      closeTimer = null;
       emit("imported");
       emit("update:modelValue", false);
     }, 800);
-  } catch (e: any) {
-    err.value = e?.response?.data?.error || e.message;
+  } catch (e: unknown) {
+    err.value = getApiError(e, t("books.mybooksImportError", { msg: "" }));
   } finally {
     importingId.value = null;
   }
@@ -127,7 +147,7 @@ function close() {
         :disabled="loading"
         @keydown="onKeydown"
       />
-      <button class="mb-search-btn" :disabled="loading || !query.trim()" @click="doSearch">
+      <button class="mb-search-btn" :disabled="loading || !query.trim()" @click="onSearchSubmit">
         {{ loading ? t("common.loading") : t("books.mybooksSearchButton") }}
       </button>
     </div>
@@ -182,7 +202,7 @@ function close() {
       <button :disabled="currentPage <= 1 || loading" @click="prevPage">‹</button>
       <span>{{ currentPage }} / {{ pageCount }}</span>
       <button :disabled="currentPage >= pageCount || loading" @click="nextPage">›</button>
-      <span class="mb-total">共 {{ total }} 本</span>
+      <span class="mb-total">{{ t("books.mybooksTotal", { total }) }}</span>
     </div>
   </AppDialog>
 </template>

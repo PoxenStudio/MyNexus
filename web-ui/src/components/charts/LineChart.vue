@@ -10,8 +10,10 @@ import {
   Tooltip,
   Legend,
   Filler,
+  type TooltipItem,
 } from "chart.js";
 import { Line } from "vue-chartjs";
+import { isoDatesBetween, isoNDaysAgo, isoToday } from "../../utils/dates";
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler);
 
@@ -29,30 +31,6 @@ const props = withDefaults(
 );
 
 const COLORS = ["#292524", "#777169", "#a8a29e", "#4e4e4e", "#d6d3d1", "#0c0a09"];
-
-function isoDatesBetween(from: Date, to: Date): string[] {
-  const out: string[] = [];
-  const d = new Date(from);
-  while (d <= to) {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    out.push(`${y}-${m}-${day}`);
-    d.setDate(d.getDate() + 1);
-  }
-  return out;
-}
-
-function isoToday(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function isoNDaysAgo(n: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - n);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 // Resolve CSS variables at runtime — chart.js options are plain values, they
 // can't reference CSS vars directly, so we re-read them every time the theme
@@ -74,10 +52,10 @@ onBeforeUnmount(() => observer?.disconnect());
 const allDates = computed(() => {
   themeVersion.value;
   const N = props.expectedDays;
-  if (N && N > 0) return isoDatesBetween(new Date(isoNDaysAgo(N - 1)), new Date(isoToday()));
+  if (N && N > 0) return isoDatesBetween(isoNDaysAgo(N - 1), isoToday());
   if (props.data.length === 0) return [];
   const sorted = props.data.map((r) => r.date).sort();
-  return isoDatesBetween(new Date(sorted[0]), new Date(sorted[sorted.length - 1]));
+  return isoDatesBetween(sorted[0], sorted[sorted.length - 1]);
 });
 
 const chartData = computed(() => {
@@ -133,8 +111,8 @@ const chartOptions = computed(() => {
         bodyFont: { size: 12, color: "#fff" },
         padding: 8,
         callbacks: {
-          label: (ctx: any) => {
-            const v = ctx.parsed.y;
+          label: (ctx: TooltipItem<"line">) => {
+            const v = ctx.parsed.y ?? 0;
             return `${ctx.dataset.label}: ${v >= 1000 ? (v / 1000).toFixed(1) + "K" : v}`;
           },
         },
@@ -151,7 +129,7 @@ const chartOptions = computed(() => {
         ticks: {
           font: { size: 10 },
           color: textDim || text,
-          callback: (v: any) => (v >= 1000 ? (v / 1000).toFixed(0) + "K" : v),
+          callback: (v: string | number) => (Number(v) >= 1000 ? (Number(v) / 1000).toFixed(0) + "K" : v),
         },
       },
     },
