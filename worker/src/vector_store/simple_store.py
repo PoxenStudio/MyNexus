@@ -10,18 +10,14 @@ _LOCK = threading.Lock()
 
 
 class SimpleVectorStore(BaseVectorStore):
-    """Brute-force cosine-similarity store, persisted as one JSON file.
-
-    Deliberately dependency-light (numpy only, no C-extension vector DB) to
-    fit the NAS memory budget — see docs/系统设计文档.md §3.4. Fine for a
-    personal library's chunk count (thousands, not millions); a real
-    Chroma/Qdrant/pgvector backend can implement BaseVectorStore later
-    without touching pipeline code if that stops being true.
-    """
+    """Brute-force cosine-similarity store, persisted as one JSON file."""
 
     def __init__(self, path: str) -> None:
         self.file_path = os.path.join(path, "chunks.json")
         os.makedirs(path, exist_ok=True)
+        self._cache: list[dict] | None = None
+        self._cache_mtime: float = -1.0
+        self.corpus_version = 0
 
     @property
     def node_name(self) -> str:
@@ -29,9 +25,17 @@ class SimpleVectorStore(BaseVectorStore):
 
     def _load(self) -> list[dict]:
         if not os.path.exists(self.file_path):
+            self._cache = []
+            self._cache_mtime = -1.0
             return []
+        mtime = os.path.getmtime(self.file_path)
+        if self._cache is not None and mtime == self._cache_mtime:
+            return self._cache
         with open(self.file_path, "r", encoding="utf-8") as f:
-            return json.load(f)
+            records = json.load(f)
+        self._cache = records
+        self._cache_mtime = mtime
+        return records
 
     def _save(self, records: list[dict]) -> None:
         temp_path = self.file_path + ".tmp"
@@ -40,6 +44,9 @@ class SimpleVectorStore(BaseVectorStore):
             f.flush()
             os.fsync(f.fileno())
         os.replace(temp_path, self.file_path)
+        self._cache = records
+        self._cache_mtime = os.path.getmtime(self.file_path)
+        self.corpus_version += 1
 
     def upsert(self, chunks: list, vectors: list[list[float]]) -> None:
         with _LOCK:
@@ -64,10 +71,19 @@ class SimpleVectorStore(BaseVectorStore):
             records = [r for r in self._load() if r["book_id"] != book_id]
             self._save(records)
 
+    def get_by_ids(self, ids: list[str]) -> list[dict]:
+        if not ids:
+            return []
+        id_set = set(ids)
+        with _LOCK:
+            return [r for r in self._load() if r["id"] in id_set]
+
     def all(self, book_ids: list[str] | None = None) -> list[dict]:
-        records = self._load()
+        with _LOCK:
+            records = list(self._load())
         if book_ids:
-            records = [r for r in records if r["book_id"] in book_ids]
+            book_set = set(book_ids)
+            records = [r for r in records if r["book_id"] in book_set]
         return records
 
     def export_by_book(self, book_id: str, offset: int, limit: int) -> list[dict]:
@@ -128,21 +144,25 @@ class SimpleVectorStore(BaseVectorStore):
 
     def search(self, query_vector: list[float], top_k: int, book_ids: list[str] | None = None) -> list[dict]:
         records = self.all(book_ids)
-        if not records:
+        if not records or top_k <= 0:
+            return []
+
+        q_dim = len(query_vector)
+        compatible = [r for r in records if isinstance(r.get("vector"), list) and len(r["vector"]) == q_dim]
+        if not compatible:
             return []
 
         query = np.array(query_vector, dtype=np.float32)
-        query_norm = np.linalg.norm(query) or 1.0
+        query_norm = float(np.linalg.norm(query)) or 1.0
+        matrix = np.array([r["vector"] for r in compatible], dtype=np.float32)
+        norms = np.linalg.norm(matrix, axis=1)
+        norms[norms == 0.0] = 1.0
+        scores = (matrix @ query) / (norms * query_norm)
 
-        scored = []
-        for r in records:
-            vec = np.array(r["vector"], dtype=np.float32)
-            denom = (np.linalg.norm(vec) or 1.0) * query_norm
-            score = float(np.dot(query, vec) / denom)
-            scored.append((score, r))
-
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        return [{**r, "score": score} for score, r in scored[:top_k]]
+        k = min(top_k, len(compatible))
+        top_indices = np.argpartition(scores, -k)[-k:]
+        top_indices = top_indices[np.argsort(scores[top_indices])[::-1]]
+        return [{**compatible[int(idx)], "score": float(scores[int(idx)])} for idx in top_indices]
 
 
 if __name__ == "__main__":

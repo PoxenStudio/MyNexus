@@ -1,5 +1,8 @@
+import http.client
 import ipaddress
 import logging
+import random
+import socket
 import threading
 import time
 import urllib.error
@@ -99,6 +102,24 @@ def _is_retryable(exc: urllib.error.URLError) -> bool:
     return True
 
 
+def _retry_delay(attempt: int, retry_after: str | None = None) -> float:
+    if retry_after:
+        try:
+            return min(max(float(retry_after), 0.5), 30.0)
+        except ValueError:
+            pass
+    base = _RETRY_BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+    return base * random.uniform(0.8, 1.2)
+
+
+def _read_error_snippet(exc: urllib.error.HTTPError, limit: int = 300) -> str:
+    try:
+        raw = exc.read(limit)
+        return raw.decode("utf-8", errors="replace").strip() if raw else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def call_provider(req: urllib.request.Request, *, timeout: float, service: str, provider: str, model: str):
     """`urlopen`, but for Embedding/LLM provider calls specifically: turns
     the handful of failure modes that account for almost every real-world
@@ -110,14 +131,8 @@ def call_provider(req: urllib.request.Request, *, timeout: float, service: str, 
     `service` is "embedding" or "llm", `provider` is "openai" or "ollama" —
     both are used purely to word the message, they don't change behavior.
 
-    Retries up to _MAX_RETRIES times (with backoff) on failures classified
-    as transient by _is_retryable — a temporary 5xx/429 or a connection
-    hiccup shouldn't fail an entire ingest/summarize task by itself when
-    trying again a couple seconds later would very likely have worked, as
-    it does for a one-off Ollama hiccup like the one this was added for
-    (see the traceback in the commit this constant set was introduced in).
-    Non-retryable failures (401/403/404) still raise immediately, same as
-    before — see the docstring above for why those aren't worth retrying.
+    Retries up to _MAX_RETRIES times (with backoff + jitter) on transient
+    HTTP 5xx/429 and socket/transport errors.
     """
     label = _SERVICE_LABELS.get(service, service)
     attempt = 0
@@ -125,6 +140,7 @@ def call_provider(req: urllib.request.Request, *, timeout: float, service: str, 
         try:
             return urlopen(req, timeout=timeout)
         except urllib.error.HTTPError as exc:
+            snippet = _read_error_snippet(exc)
             if exc.code in (401, 403):
                 raise ServiceCallError(
                     f"{label} 服务鉴权失败（HTTP {exc.code}）：请检查系统设置中 {provider} 的 API Key 是否正确"
@@ -136,25 +152,35 @@ def call_provider(req: urllib.request.Request, *, timeout: float, service: str, 
                 ) from exc
             if attempt < _MAX_RETRIES and _is_retryable(exc):
                 attempt += 1
-                delay = _RETRY_BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                delay = _retry_delay(attempt, retry_after)
                 logger.warning(
-                    "%s 服务返回 HTTP %s，%.0f 秒后重试（第 %d/%d 次）", label, exc.code, delay, attempt, _MAX_RETRIES
+                    "%s 服务返回 HTTP %s（%s），%.1f 秒后重试（第 %d/%d 次）",
+                    label, exc.code, snippet[:120] or exc.reason, delay, attempt, _MAX_RETRIES,
                 )
                 time.sleep(delay)
                 continue
-            raise ServiceCallError(f"{label} 服务返回异常（HTTP {exc.code}）：{exc.reason}") from exc
-        except urllib.error.URLError as exc:
-            if attempt < _MAX_RETRIES and _is_retryable(exc):
+            detail = f"{exc.reason}: {snippet}" if snippet else str(exc.reason)
+            raise ServiceCallError(f"{label} 服务返回异常（HTTP {exc.code}）：{detail}") from exc
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            socket.timeout,
+            http.client.RemoteDisconnected,
+            ConnectionResetError,
+        ) as exc:
+            reason = getattr(exc, "reason", exc)
+            if attempt < _MAX_RETRIES:
                 attempt += 1
-                delay = _RETRY_BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+                delay = _retry_delay(attempt)
                 logger.warning(
-                    "%s 服务不可用（%s），%.0f 秒后重试（第 %d/%d 次）", label, exc.reason, delay, attempt, _MAX_RETRIES
+                    "%s 服务不可用（%s），%.1f 秒后重试（第 %d/%d 次）", label, reason, delay, attempt, _MAX_RETRIES
                 )
                 time.sleep(delay)
                 continue
             raise ServiceCallError(
-                f"{label} 服务不可用：无法连接（{exc.reason}），请检查系统设置中的服务地址是否正确，以及对应服务本身是否已启动"
-            )
+                f"{label} 服务不可用：无法连接（{reason}），请检查系统设置中的服务地址是否正确，以及对应服务本身是否已启动"
+            ) from exc
 
 
 def set_stream_idle_timeout(resp, seconds: int) -> bool:

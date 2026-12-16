@@ -26,8 +26,10 @@ candidate from every chapter in memory until the very end.
 
 import logging
 import re
+import threading
 
 logger = logging.getLogger(__name__)
+_jieba_lock = threading.Lock()
 
 _MIN_TERM_LEN = 2
 _DEFAULT_TOP_K = 20
@@ -125,9 +127,10 @@ def _register_foreign_names(text: str) -> None:
 def _extract_zh(text: str, top_k: int) -> list[tuple[str, float]]:
     import jieba.analyse
 
-    _register_foreign_names(text)
-
-    tags = jieba.analyse.extract_tags(text, topK=top_k, withWeight=True, allowPOS=_ZH_ALLOW_POS)
+    # 保护 jieba 词典写入与分词不被多线程并发破坏。
+    with _jieba_lock:
+        _register_foreign_names(text)
+        tags = jieba.analyse.extract_tags(text, topK=top_k, withWeight=True, allowPOS=_ZH_ALLOW_POS)
     return [
         (term, weight)
         for term, weight in tags

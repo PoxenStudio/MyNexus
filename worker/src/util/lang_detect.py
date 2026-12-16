@@ -23,6 +23,7 @@ BookDetailView's language editor) which lists the same code set.
 
 import logging
 import re
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -39,12 +40,25 @@ JAPANESE_CODE = "jpn"
 # 常见繁体中文专有字符（在 Simplified 中对应不同字形），用于 opencc 不可用时的 fallback 检测。
 _TRADITIONAL_ONLY_CHARS = frozenset(
     "書電來說話這個時會對學問國務現實際應當來們點進開關處還"
-    "歡樂體動設計資訊傳說標準環境網絡變換預算發展運動認識"
-    "義務條件結構機制選擇統計監督繼續識別溝通維護數據處理"
-    "歷史文化藝術哲學經濟組織機構協議協作協調決策執行方針"
-    "與並從內外長短廣狹強弱快慢遠近輕重高低深淺寬窄早晚"
-    "後前左右東西南北上下中外新舊多少大小"
+    "歡樂體動設計資訊傳說標準環網絡變換預發運動認識"
+    "義務條結構機選擇統計繼續識溝維護數據處"
+    "歷藝術學經濟組織機構協議協調執針"
+    "與並從內長廣狹強遠輕淺寬後東舊"
 )
+
+_opencc_lock = threading.Lock()
+_opencc_instances: dict[str, object] = {}
+
+
+def _get_opencc(config_name: str):
+    with _opencc_lock:
+        inst = _opencc_instances.get(config_name)
+        if inst is None:
+            import opencc
+
+            inst = opencc.OpenCC(config_name)
+            _opencc_instances[config_name] = inst
+        return inst
 
 
 def _fallback_has_traditional(text: str) -> bool:
@@ -55,9 +69,7 @@ def _is_traditional_chinese(text: str) -> bool:
     if not text or all(ord(c) < 128 for c in text):
         return False
     try:
-        import opencc
-
-        converted = opencc.OpenCC("t2s").convert(text)
+        converted = _get_opencc("t2s").convert(text)
         return converted != text
     except Exception as exc:  # noqa: BLE001
         logger.debug("opencc unavailable (%s), using fallback traditional-char check", exc)
@@ -81,9 +93,7 @@ def detect_title_language(text: str) -> str | None:
         return TRADITIONAL_CHINESE_CODE
 
     try:
-        import opencc
-
-        if opencc.OpenCC("s2t").convert(text) != text:
+        if _get_opencc("s2t").convert(text) != text:
             return SIMPLIFIED_CHINESE_CODE
     except Exception as exc:  # noqa: BLE001
         logger.debug("opencc unavailable (%s), skip simplified check", exc)

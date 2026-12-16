@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import random
+import threading
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -57,6 +58,7 @@ _BUNDLED_FONT_CANDIDATE = os.path.normpath(
 )
 
 _font_cache: dict[int, ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
+_font_lock = threading.Lock()
 # Resolved once and reused: None = not yet tried, "" = every candidate
 # failed (fall back to PIL's default font from here on).
 _resolved_font_path: str | None = None
@@ -116,19 +118,20 @@ def _resolve_font(configured_path: str) -> tuple[str, bytes | None]:
 
 def _load_font(size: int, configured_path: str) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     global _resolved_font_path, _resolved_font_bytes
-    if _resolved_font_path is None:
-        _resolved_font_path, _resolved_font_bytes = _resolve_font(configured_path)
+    with _font_lock:
+        if _resolved_font_path is None:
+            _resolved_font_path, _resolved_font_bytes = _resolve_font(configured_path)
 
-    if size in _font_cache:
-        return _font_cache[size]
+        if size in _font_cache:
+            return _font_cache[size]
 
-    if _resolved_font_path:
-        source = io.BytesIO(_resolved_font_bytes) if _resolved_font_bytes is not None else _resolved_font_path
-        font = ImageFont.truetype(source, size)
-    else:
-        font = ImageFont.load_default()
-    _font_cache[size] = font
-    return font
+        if _resolved_font_path:
+            source = io.BytesIO(_resolved_font_bytes) if _resolved_font_bytes is not None else _resolved_font_path
+            font = ImageFont.truetype(source, size)
+        else:
+            font = ImageFont.load_default()
+        _font_cache[size] = font
+        return font
 
 
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:

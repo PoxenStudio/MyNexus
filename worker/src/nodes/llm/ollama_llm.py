@@ -182,6 +182,8 @@ class OllamaLLM(BaseLLM):
             finally:
                 stop_event.set()
 
+        return _UsageIterator(_gen(), usage)
+
     def call(
         self,
         messages: list[dict],

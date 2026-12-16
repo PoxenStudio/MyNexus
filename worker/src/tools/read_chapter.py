@@ -6,7 +6,9 @@ from tools.base import BaseTool
 
 logger = logging.getLogger(__name__)
 
+_MIN_CONTENT_CHARS = 100
 _MAX_CONTENT_CHARS = 12000
+_MAX_CONTENT_CEILING = 20000
 _MAX_FOCUS_CHARS = 200
 _FOCUS_LEAD_CHARS = 800
 
@@ -99,7 +101,8 @@ class ReadChapterTool(BaseTool):
                     "read_chapter focus not found: chapter=%s focus_len=%d",
                     chapter["chapter_id"], len(focus),
                 )
-        end = min(total_chars, start + max(int(max_chars), 1))
+        clamped_max = min(max(int(max_chars or _MAX_CONTENT_CHARS), _MIN_CONTENT_CHARS), _MAX_CONTENT_CEILING)
+        end = min(total_chars, start + clamped_max)
         content = full_content[start:end]
         truncated = end < total_chars
         return {

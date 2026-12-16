@@ -5,6 +5,7 @@ import pymupdf
 
 from nodes.parsers.base_parser import BaseParser
 from schemas.document import ParsedChapter, ParsedDocument
+from util.chapter_title import clean_chapter_title, is_skippable_chapter_title
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,9 @@ class _TextBlock:
 
 
 class PdfParser(BaseParser):
+    def __init__(self, skip_backmatter_chapters: bool = True) -> None:
+        self.skip_backmatter_chapters = skip_backmatter_chapters
+
     @property
     def node_name(self) -> str:
         return "pdf_parser"
@@ -32,6 +36,7 @@ class PdfParser(BaseParser):
 
             page_texts = [self._extract_page_text(page) for page in pdf]
             metadata = pdf.metadata or {}
+            toc = pdf.get_toc(simple=True)
 
         text = "\n\n".join(page_text for page_text in page_texts if page_text).strip()
         if not text:
@@ -41,12 +46,68 @@ class PdfParser(BaseParser):
         if not title:
             title = Path(display_name or file_path).stem
 
+        chapters = self._split_chapters_by_toc(
+            page_texts, toc, fallback_title=title, skip_backmatter=self.skip_backmatter_chapters
+        )
+        if not chapters:
+            chapters = [ParsedChapter(title=title, level=1, order=0, content=text)]
+
         return ParsedDocument(
             title=title,
             author=(metadata.get("author") or "").strip(),
             language=(metadata.get("language") or "").strip(),
-            chapters=[ParsedChapter(title=title, level=1, order=0, content=text)],
+            chapters=chapters,
         )
+
+    @staticmethod
+    def _split_chapters_by_toc(
+        page_texts: list[str],
+        toc: list,
+        fallback_title: str,
+        skip_backmatter: bool,
+    ) -> list[ParsedChapter]:
+        total_pages = len(page_texts)
+        valid = [
+            (int(item[0]), clean_chapter_title(str(item[1])), int(item[2]) - 1)
+            for item in (toc or [])
+            if len(item) >= 3 and str(item[1]).strip() and 1 <= int(item[2]) <= total_pages
+        ]
+        if len(valid) < 2:
+            return []
+
+        min_level = min(item[0] for item in valid)
+        top_entries = [item for item in valid if item[0] == min_level]
+        selected = top_entries if len(top_entries) >= 2 else valid
+
+        # 过滤掉页码回退或重复落在同一页的目录项，避免生成空章节或重复正文。
+        deduped: list[tuple[int, str, int]] = []
+        last_page = -1
+        for level, ch_title, start_idx in selected:
+            if start_idx > last_page:
+                deduped.append((level, ch_title, start_idx))
+                last_page = start_idx
+        if len(deduped) < 2:
+            return []
+
+        chapters: list[ParsedChapter] = []
+        order = 0
+        if deduped[0][2] > 0:
+            front = "\n\n".join(p for p in page_texts[: deduped[0][2]] if p).strip()
+            cleaned_front = clean_chapter_title(fallback_title)
+            if front and not (skip_backmatter and is_skippable_chapter_title(cleaned_front)):
+                chapters.append(ParsedChapter(title=cleaned_front, level=1, order=order, content=front))
+                order += 1
+
+        for idx, (_level, ch_title, start_idx) in enumerate(deduped):
+            end_idx = deduped[idx + 1][2] if idx + 1 < len(deduped) else total_pages
+            content = "\n\n".join(p for p in page_texts[start_idx:end_idx] if p).strip()
+            if not content:
+                continue
+            if skip_backmatter and is_skippable_chapter_title(ch_title):
+                continue
+            chapters.append(ParsedChapter(title=ch_title, level=1, order=order, content=content))
+            order += 1
+        return chapters
 
     @classmethod
     def _extract_page_text(cls, page: pymupdf.Page) -> str:

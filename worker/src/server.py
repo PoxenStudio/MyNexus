@@ -6,6 +6,7 @@ protobuf instead of JSON, and native streaming for Chat.
 """
 
 from concurrent import futures
+import hmac
 import logging
 from logging.handlers import RotatingFileHandler
 import math
@@ -20,10 +21,39 @@ import grpc
 import mynexus_pb2
 import mynexus_pb2_grpc
 from config import load_config
+from grpc_client import CoreApiClient
+from nodes.factory import get_embedder, get_llm, get_vector_store
 from pipelines.ingestion import IngestionPipeline
 from pipelines.qa import QAPipeline
 from pipelines.retrieval import RetrievalPipeline
 from pipelines.summary import SummaryPipeline
+
+_MAX_GRPC_MSG_BYTES = 64 * 1024 * 1024
+
+
+class _AuthServerInterceptor(grpc.ServerInterceptor):
+    def __init__(self, secret: str) -> None:
+        self._expected = f"Bearer {secret}".encode("utf-8")
+
+    @staticmethod
+    def _deny(request, context):
+        context.abort(grpc.StatusCode.UNAUTHENTICATED, "invalid gRPC secret")
+
+    def intercept_service(self, continuation, handler_call_details):
+        meta = dict(handler_call_details.invocation_metadata or ())
+        token = (meta.get("authorization") or "").encode("utf-8")
+        if hmac.compare_digest(token, self._expected):
+            return continuation(handler_call_details)
+        handler = continuation(handler_call_details)
+        if handler is None:
+            return None
+        if handler.request_streaming and handler.response_streaming:
+            return grpc.stream_stream_rpc_method_handler(self._deny)
+        if handler.request_streaming:
+            return grpc.stream_unary_rpc_method_handler(self._deny)
+        if handler.response_streaming:
+            return grpc.unary_stream_rpc_method_handler(self._deny)
+        return grpc.unary_unary_rpc_method_handler(self._deny)
 
 
 def _chat_message_dict(message) -> dict:
@@ -60,11 +90,27 @@ def _chat_message_dict(message) -> dict:
 
 
 class WorkerServicer(mynexus_pb2_grpc.WorkerServiceServicer):
-    def __init__(self, cfg):
-        self.ingestion = IngestionPipeline(cfg)
-        self.retrieval = RetrievalPipeline(cfg)
-        self.qa = QAPipeline(cfg)
-        self.summary = SummaryPipeline(cfg)
+    def __init__(self, cfg, grpc_server=None):
+        self._grpc_server = grpc_server
+        # 所有流水线共享同一组核心客户端与存储实例，避免重复建连与加载模型。
+        self.core_api = CoreApiClient(cfg)
+        self.embedder = get_embedder(cfg)
+        self.vector_store = get_vector_store(cfg)
+        self.llm = get_llm(cfg)
+        self.ingestion = IngestionPipeline(
+            cfg, embedder=self.embedder, vector_store=self.vector_store, core_api=self.core_api
+        )
+        self.retrieval = RetrievalPipeline(
+            cfg, embedder=self.embedder, vector_store=self.vector_store, core_api=self.core_api
+        )
+        self.qa = QAPipeline(cfg, retrieval=self.retrieval, llm=self.llm)
+        self.summary = SummaryPipeline(
+            cfg, llm=self.llm, embedder=self.embedder, vector_store=self.vector_store, core_api=self.core_api
+        )
+        self._task_executor = futures.ThreadPoolExecutor(
+            max_workers=max(1, int(cfg.max_concurrent_tasks or 1)),
+            thread_name_prefix="worker-task",
+        )
         # task_id -> threading.Event for interrupting a running background
         # task (see CancelTask). Entries are added by TriggerIngest /
         # TriggerSummarize and removed when the run thread exits, so the dict
@@ -73,10 +119,6 @@ class WorkerServicer(mynexus_pb2_grpc.WorkerServiceServicer):
         self._cancel_lock = threading.Lock()
 
     def TriggerIngest(self, request, context):
-        # Fire-and-forget in a background thread — mirrors the old FastAPI
-        # BackgroundTasks behavior: the RPC returns immediately, and Worker
-        # reports progress/completion/failure back via CoreApiClient calls
-        # made from inside IngestionPipeline.run (see grpc_client.py).
         cancel_event = threading.Event()
         with self._cancel_lock:
             self._cancel_events[request.task_id] = cancel_event
@@ -94,14 +136,15 @@ class WorkerServicer(mynexus_pb2_grpc.WorkerServiceServicer):
                 with self._cancel_lock:
                     self._cancel_events.pop(request.task_id, None)
 
-        thread = threading.Thread(target=_run, daemon=True)
-        thread.start()
+        try:
+            self._task_executor.submit(_run)
+        except RuntimeError:
+            with self._cancel_lock:
+                self._cancel_events.pop(request.task_id, None)
+            return mynexus_pb2.IngestAck(accepted=False)
         return mynexus_pb2.IngestAck(accepted=True)
 
     def TriggerSummarize(self, request, context):
-        # Same fire-and-forget pattern as TriggerIngest: returns immediately,
-        # progress/chapter-summaries/completion/failure all come back via
-        # CoreApiClient calls made from inside SummaryPipeline.run.
         cancel_event = threading.Event()
         with self._cancel_lock:
             self._cancel_events[request.task_id] = cancel_event
@@ -117,8 +160,12 @@ class WorkerServicer(mynexus_pb2_grpc.WorkerServiceServicer):
                 with self._cancel_lock:
                     self._cancel_events.pop(request.task_id, None)
 
-        thread = threading.Thread(target=_run, daemon=True)
-        thread.start()
+        try:
+            self._task_executor.submit(_run)
+        except RuntimeError:
+            with self._cancel_lock:
+                self._cancel_events.pop(request.task_id, None)
+            return mynexus_pb2.SummarizeAck(accepted=False)
         return mynexus_pb2.SummarizeAck(accepted=True)
 
     def CancelTask(self, request, context):
@@ -148,6 +195,8 @@ class WorkerServicer(mynexus_pb2_grpc.WorkerServiceServicer):
                     position=r["position"],
                     token_count=r["token_count"],
                     score=r["score"],
+                    start_offset=r.get("start_offset", 0),
+                    end_offset=r.get("end_offset", 0),
                 )
                 for r in results
             ]
@@ -161,40 +210,46 @@ class WorkerServicer(mynexus_pb2_grpc.WorkerServiceServicer):
         book_ids = list(request.book_ids) or None
         top_k = request.top_k or 10
 
-        for event in self.qa.answer(
+        stream = self.qa.answer(
             messages,
             book_ids=book_ids,
             top_k=top_k,
             memory_summary=request.memory_summary,
             memory_message_count=request.memory_message_count,
             older_messages=older_messages,
-        ):
-            if event["type"] == "delta":
-                yield mynexus_pb2.ChatChunk(delta=event["content"])
-            elif event["type"] == "memory_update":
-                yield mynexus_pb2.ChatChunk(
-                    memory_update=mynexus_pb2.MemoryUpdate(
-                        summary=event["summary"], message_count=event["message_count"]
+        )
+        try:
+            for event in stream:
+                if not context.is_active():
+                    break
+                if event["type"] == "delta":
+                    yield mynexus_pb2.ChatChunk(delta=event["content"])
+                elif event["type"] == "memory_update":
+                    yield mynexus_pb2.ChatChunk(
+                        memory_update=mynexus_pb2.MemoryUpdate(
+                            summary=event["summary"], message_count=event["message_count"]
+                        )
                     )
-                )
-            elif event["type"] == "tool_result":
-                tr = mynexus_pb2.ToolResult(
-                    tool_name=event["tool_name"],
-                    result_json=_json.dumps(event["result"], ensure_ascii=False),
-                )
-                yield mynexus_pb2.ChatChunk(tool_result=tr)
-            else:
-                citations = [
-                    mynexus_pb2.Citation(
-                        chunk_id=c["chunk_id"],
-                        chapter_id=c["chapter_id"],
-                        book_id=c["book_id"],
-                        score=c["score"],
-                        content=c["content"],
+                elif event["type"] == "tool_result":
+                    tr = mynexus_pb2.ToolResult(
+                        tool_name=event["tool_name"],
+                        result_json=_json.dumps(event["result"], ensure_ascii=False),
                     )
-                    for c in event["citations"]
-                ]
-                yield mynexus_pb2.ChatChunk(citations=mynexus_pb2.CitationList(items=citations))
+                    yield mynexus_pb2.ChatChunk(tool_result=tr)
+                else:
+                    citations = [
+                        mynexus_pb2.Citation(
+                            chunk_id=c["chunk_id"],
+                            chapter_id=c["chapter_id"],
+                            book_id=c["book_id"],
+                            score=c["score"],
+                            content=c["content"],
+                        )
+                        for c in event["citations"]
+                    ]
+                    yield mynexus_pb2.ChatChunk(citations=mynexus_pb2.CitationList(items=citations))
+        finally:
+            stream.close()
 
     def ReembedBookSummary(self, request, context):
         # Synchronous — one embedding call, unlike TriggerIngest/
@@ -295,21 +350,24 @@ class WorkerServicer(mynexus_pb2_grpc.WorkerServiceServicer):
         return mynexus_pb2.Ack(ok=True)
 
     def Shutdown(self, request, context):
-        # Ack first, then exit shortly after on a separate thread so the
-        # response actually reaches Core API before the process dies — see
-        # the rpc comment in mynexus.proto for why this exists and what it
-        # depends on (an external supervisor to restart the process). Exit
-        # code 1 on purpose: docker-compose's `restart: unless-stopped` and
-        # supervisord's `autorestart=true` both treat exit 0 as "voluntary
-        # shutdown, don't bring it back", but this is a config-reload
-        # cycle, so we want them to restart us.
-        logging.info("shutdown requested via gRPC, exiting in 0.5s (exit code 1 for supervisor restart)")
-        threading.Timer(0.5, lambda: os._exit(1)).start()
+        logging.info("shutdown requested via gRPC, draining tasks and stopping server")
+        with self._cancel_lock:
+            for event in self._cancel_events.values():
+                event.set()
+
+        def _graceful_exit() -> None:
+            try:
+                self._task_executor.shutdown(wait=False, cancel_futures=True)
+                if self._grpc_server is not None:
+                    self._grpc_server.stop(grace=5).wait(timeout=5)
+                self.core_api.close()
+                logging.shutdown()
+            finally:
+                # 返回非零退出码以触发容器/进程守护器重启加载新配置。
+                os._exit(1)
+
+        threading.Timer(0.2, _graceful_exit).start()
         return mynexus_pb2.Ack(ok=True)
-
-
-def build_status() -> dict:
-    return {"status": "ready", "pipeline": "worker-grpc", "stages": ["parse", "clean", "split", "embed"]}
 
 
 def main():
@@ -353,8 +411,20 @@ def main():
         cfg.active_llm.model,
         os.getenv("MYNEXUS_CONFIG_PATH", "./config/config.yaml"),
     )
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=max(cfg.max_concurrent_tasks, 1) + 4))
-    mynexus_pb2_grpc.add_WorkerServiceServicer_to_server(WorkerServicer(cfg), server)
+    options = [
+        ("grpc.max_send_message_length", _MAX_GRPC_MSG_BYTES),
+        ("grpc.max_receive_message_length", _MAX_GRPC_MSG_BYTES),
+    ]
+    interceptors = []
+    secret = os.getenv("MYNEXUS_GRPC_SECRET", "").strip()
+    if secret:
+        interceptors.append(_AuthServerInterceptor(secret))
+    server = grpc.server(
+        futures.ThreadPoolExecutor(max_workers=max(cfg.max_concurrent_tasks, 1) + 4),
+        options=options,
+        interceptors=interceptors,
+    )
+    mynexus_pb2_grpc.add_WorkerServiceServicer_to_server(WorkerServicer(cfg, grpc_server=server), server)
     server.add_insecure_port(f"[::]:{cfg.port}")
     server.start()
     print(f"worker grpc listening on :{cfg.port}")

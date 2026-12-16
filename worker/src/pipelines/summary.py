@@ -251,6 +251,8 @@ def _strip_leading_h1(text: str) -> str:
 # longer than what the chapter actually references meaningfully, so an upper
 # bound also acts as a de-facto quality filter on borderline entries.
 _REFERENCE_INDEX_CAP = 30
+_BOOK_REDUCE_CHAR_BUDGET = 24000
+_SUMMARY_EMBED_BATCH_SIZE = 32
 
 
 def _build_reference_index_markdown(refs_totals: dict) -> str:
@@ -393,16 +395,32 @@ def _unescape_json_string(raw: str) -> str:
 
 
 def _salvage_keywords(raw: str) -> list[str]:
-    """Salvage as many closed keyword strings as possible when the JSON is
-    truncated mid-array. Finds `"keywords": [` then matches only fully-quoted
-    items after that point — an unterminated trailing string is dropped."""
+    """Salvage closed keyword strings inside the `"keywords": [...]` array."""
     kw_start = raw.find('"keywords"')
     if kw_start < 0:
         return []
     bracket_start = raw.find("[", kw_start)
     if bracket_start < 0:
         return []
-    after = raw[bracket_start + 1:]
+    # 只扫描到闭合的 `]` 为止，避免后续 `"references"` 字段的字符串被误并入 keywords。
+    in_str = False
+    escaped = False
+    bracket_end = len(raw)
+    for idx in range(bracket_start + 1, len(raw)):
+        ch = raw[idx]
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if ch == "]" and not in_str:
+            bracket_end = idx
+            break
+    after = raw[bracket_start + 1 : bracket_end]
     items: list[str] = []
     for m in _KEYWORD_ITEM_RE.finditer(after):
         word = _unescape_json_string(m.group(1)).strip()
@@ -517,16 +535,19 @@ class SummaryPipeline:
     docs/部署说明.md.
     """
 
-    def __init__(self, config: WorkerConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: WorkerConfig | None = None,
+        llm=None,
+        embedder=None,
+        vector_store=None,
+        core_api: CoreApiClient | None = None,
+    ) -> None:
         self.config = config or load_config()
-        self.llm = get_llm(self.config)
-        self.core_api = CoreApiClient(self.config)
-        # For _index_summary — same embedder/vector_store IngestionPipeline
-        # uses for real content chunks (see nodes/factory.py), reused here so
-        # a summary lands in the exact same collection/backend and is
-        # retrievable alongside its book's other chunks.
-        self.embedder = get_embedder(self.config)
-        self.vector_store = get_vector_store(self.config)
+        self.llm = llm if llm is not None else get_llm(self.config)
+        self.core_api = core_api if core_api is not None else CoreApiClient(self.config)
+        self.embedder = embedder if embedder is not None else get_embedder(self.config)
+        self.vector_store = vector_store if vector_store is not None else get_vector_store(self.config)
 
     def _complete(
         self,
@@ -812,16 +833,57 @@ class SummaryPipeline:
         chapter_id="" mirrors the book-level chunk run() indexes below."""
         self._index_summary(f"{book_id}:summary", book_id, "", summary)
 
+    def _index_summaries(self, chunks: list[Chunk]) -> None:
+        if not chunks:
+            return
+        for start in range(0, len(chunks), _SUMMARY_EMBED_BATCH_SIZE):
+            batch = chunks[start : start + _SUMMARY_EMBED_BATCH_SIZE]
+            try:
+                vectors = self.embedder.process([c.content for c in batch])
+            except Exception:  # noqa: BLE001 - see _index_summary
+                logger.exception("failed to embed summary batch size=%d", len(batch))
+                continue
+            self.vector_store.upsert(batch, vectors)
+
     def summarize_book(
         self, chapter_summaries: list[tuple[str, str]], lang: str = "zh",
         task_id: str = "", book_id: str = "", task_type: str = "summary",
-        cancel_event=None,
+        cancel_event=None, _depth: int = 0,
     ) -> str:
-        joined = "\n\n".join(
-            f"[{i + 1}] {title or '（未命名章节）'}\n{summary}" for i, (title, summary) in enumerate(chapter_summaries)
+        formatted = [
+            f"[{i + 1}] {title or '（未命名章节）'}\n{summary}"
+            for i, (title, summary) in enumerate(chapter_summaries)
+        ]
+        joined = "\n\n".join(formatted)
+        tmpl = _BOOK_PROMPT_TEMPLATE_EN if lang == "en" else _BOOK_PROMPT_TEMPLATE
+        if len(joined) <= _BOOK_REDUCE_CHAR_BUDGET or len(formatted) <= 1 or _depth >= 3:
+            prompt = tmpl.format(chapter_summaries=joined)
+            return self._complete(prompt, call_site="summary.book_reduce", task_id=task_id, book_id=book_id, task_type=task_type, cancel_event=cancel_event)
+
+        # 章节摘要总长超出预算时分批归约后再做全书合并，避免超上下文上限。
+        groups: list[list[str]] = [[]]
+        current_len = 0
+        for block in formatted:
+            if groups[-1] and current_len + len(block) > _BOOK_REDUCE_CHAR_BUDGET:
+                groups.append([])
+                current_len = 0
+            groups[-1].append(block)
+            current_len += len(block) + 2
+
+        intermediate: list[tuple[str, str]] = []
+        for idx, group in enumerate(groups):
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError(f"cancelled during book reduce group {idx + 1}")
+            part_prompt = tmpl.format(chapter_summaries="\n\n".join(group))
+            part_summary = self._complete(
+                part_prompt, call_site=f"summary.book_reduce_part.{idx}",
+                task_id=task_id, book_id=book_id, task_type=task_type, cancel_event=cancel_event,
+            )
+            intermediate.append((f"Part {idx + 1}", part_summary))
+        return self.summarize_book(
+            intermediate, lang=lang, task_id=task_id, book_id=book_id,
+            task_type=task_type, cancel_event=cancel_event, _depth=_depth + 1,
         )
-        prompt = (_BOOK_PROMPT_TEMPLATE_EN if lang == "en" else _BOOK_PROMPT_TEMPLATE).format(chapter_summaries=joined)
-        return self._complete(prompt, call_site="summary.book_reduce", task_id=task_id, book_id=book_id, task_type=task_type, cancel_event=cancel_event)
 
     def _generate_reading_guide(
         self, chapter_summaries_joined: str, book_summary: str, lang: str = "zh",
@@ -836,6 +898,8 @@ class SummaryPipeline:
                 task_id=task_id, book_id=book_id, task_type="summary",
                 cancel_event=cancel_event,
             )
+        except CancelledError:
+            raise
         except Exception:
             logger.exception("reading guide generation failed (task=%s book=%s)", task_id, book_id)
             return ""
@@ -890,22 +954,26 @@ class SummaryPipeline:
 
             chapter_kw_cache: dict[str, dict[str, float]] = {}
             chapter_refs_totals: dict[str, dict] = {}
-            for pos, ch in enumerate(usable):
-                for ref in getattr(ch, "references", []) or []:
-                    rnorm = ref.strip().lower()
-                    if not rnorm:
+            if not force_restart:
+                # 仅沿用被跳过章节的既有引用，避免重跑章节与旧数据叠加重复计数。
+                for pos, ch in enumerate(usable):
+                    if not ch.summary.strip():
                         continue
-                    entry = chapter_refs_totals.get(rnorm)
-                    if entry is None:
-                        entry = {"count": 0, "display": ref.strip(), "chapters": [], "first_pos": pos}
-                        chapter_refs_totals[rnorm] = entry
-                    entry["count"] += 1
-                    if ch.title not in entry["chapters"]:
-                        entry["chapters"].append(ch.title)
-            logger.info(
-                "reference totals seeded from DB: %d unique works from existing chapter references",
-                len(chapter_refs_totals),
-            )
+                    for ref in getattr(ch, "references", []) or []:
+                        rnorm = ref.strip().lower()
+                        if not rnorm:
+                            continue
+                        entry = chapter_refs_totals.get(rnorm)
+                        if entry is None:
+                            entry = {"count": 0, "display": ref.strip(), "chapters": [], "first_pos": pos}
+                            chapter_refs_totals[rnorm] = entry
+                        entry["count"] += 1
+                        if ch.title not in entry["chapters"]:
+                            entry["chapters"].append(ch.title)
+                logger.info(
+                    "reference totals seeded from skipped DB chapters: %d unique works",
+                    len(chapter_refs_totals),
+                )
 
             summaries_by_id = {ch.id: ch.summary for ch in usable}
             ch_pos = {ch.id: pos for pos, ch in enumerate(usable)}
@@ -1012,7 +1080,7 @@ class SummaryPipeline:
             # subset as the new reference_index would silently drop entries
             # collected from chapters we skipped. Emit empty strings so
             # the DB layer keeps the previously-generated values intact.
-            full_coverage = force_restart or len(to_generate) == len(usable)
+            full_coverage = all(summaries_by_id.get(ch.id, "").strip() for ch in usable)
             reference_index = _build_reference_index_markdown(chapter_refs_totals) if full_coverage else ""
             reading_guide = self._generate_reading_guide(
                 chapter_summaries_joined, book_summary, lang=lang,
@@ -1053,11 +1121,16 @@ class SummaryPipeline:
             # with no vector at all, and those are exactly what this heals.
             # Embedding-only (no LLM cost), idempotent via the stable
             # "{chapter_id}:summary" ids.
-            for ch in usable:
-                summary = summaries_by_id.get(ch.id, "")
-                if summary.strip():
-                    self._index_summary(f"{ch.id}:summary", book_id, ch.id, summary)
-            self._index_summary(f"{book_id}:summary", book_id, "", book_summary)
+            summary_chunks = [
+                Chunk(id=f"{ch.id}:summary", book_id=book_id, chapter_id=ch.id, content=summary.strip(), position=-1, token_count=0)
+                for ch in usable
+                if (summary := summaries_by_id.get(ch.id, "")).strip()
+            ]
+            if book_summary.strip():
+                summary_chunks.append(
+                    Chunk(id=f"{book_id}:summary", book_id=book_id, chapter_id="", content=book_summary.strip(), position=-1, token_count=0)
+                )
+            self._index_summaries(summary_chunks)
             logger.info(
                 "summarize SUCCESS: task=%s book_id=%s book_title=%r book_summary=%d chars book_keywords=%d vector_indexed=%d chapters",
                 task_id, book_id, book_title or "<unknown>", len(book_summary), len(keywords),

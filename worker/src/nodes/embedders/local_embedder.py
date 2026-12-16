@@ -1,3 +1,5 @@
+import threading
+
 from nodes.embedders.base_embedder import BaseEmbedder
 
 
@@ -9,19 +11,23 @@ class LocalEmbedder(BaseEmbedder):
         self.model_path = model_path
         self._engine = None
         self._dimension = 0
+        self._lock = threading.Lock()
 
     @property
     def node_name(self) -> str:
         return "local_embedder"
 
     def _load(self):
-        if self._engine is None:
-            try:
-                from fastembed import TextEmbedding
-            except ImportError as e:
-                raise RuntimeError("fastembed is required for embedding.provider=local") from e
-            kwargs = {"cache_dir": self.model_path} if self.model_path else {}
-            self._engine = TextEmbedding(self.model, **kwargs)
+        if self._engine is not None:
+            return self._engine
+        with self._lock:
+            if self._engine is None:
+                try:
+                    from fastembed import TextEmbedding
+                except ImportError as e:
+                    raise RuntimeError("fastembed is required for embedding.provider=local") from e
+                kwargs = {"cache_dir": self.model_path} if self.model_path else {}
+                self._engine = TextEmbedding(self.model, **kwargs)
         return self._engine
 
     def process(self, texts: list[str]) -> list[list[float]]:
