@@ -23,11 +23,11 @@ GRPC_PORT=9090
 WORKER_PORT=8001
 WEB_PORT=3030
 
-# Go 构建缓存沿用 Makefile 中的约定，避免默认落到系统盘。
-export GOCACHE="${GOCACHE:-/Volumes/data/cache/go/.cache/go-build}"
-export GOMODCACHE="${GOMODCACHE:-/Volumes/data/cache/go/pkg/mod}"
-export GOPATH="${GOPATH:-/Volumes/data/cache/go}"
-export GOTMPDIR="${GOTMPDIR:-/Volumes/data/cache/go/tmp}"
+# 保留用户自定义 Go 缓存环境变量；未设置时使用 Go 平台默认缓存目录。
+export GOCACHE="${GOCACHE:-}"
+export GOMODCACHE="${GOMODCACHE:-}"
+export GOPATH="${GOPATH:-}"
+export GOTMPDIR="${GOTMPDIR:-}"
 
 log() { printf '%s\n' "$*"; }
 
@@ -132,7 +132,7 @@ tail_log() {
 }
 
 start_core() {
-  mkdir -p "$GOTMPDIR"
+  [[ -n "$GOTMPDIR" ]] && mkdir -p "$GOTMPDIR"
   log "[..] 启动 core-api（http :$API_PORT，grpc :$GRPC_PORT）"
   (
     cd "$ROOT"

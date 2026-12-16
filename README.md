@@ -57,7 +57,7 @@ MyNexus 将 EPUB / 文本型 PDF / TXT 电子书导入后，自动完成解析�
 系统由三个服务组成（monorepo）：
 
 - **core-api**（Go + Gin）：唯一持有业务数据的服务，所有元数据（书籍、章节、任务、对话、Token）存储于关系型数据库，默认 SQLite（`modernc.org/sqlite`，纯 Go 驱动，便于 NAS 多架构构建，无需 CGO），也可切换为 Postgres（详见下文「后端数据库选择」）。
-- **worker**（Python + FastAPI）：无状态的能力节点层，负责解析 / 清洗 / 分块 / 向量化 / 检索 / LLM 问答，通过 HTTP 回调向 core-api 汇报任务进度与结果。向量存储默认使用 ChromaDB（HNSW 索引，适合大规模书库），也可切换为轻量的本地 numpy + JSON 方案。
+- **worker**（Python）：无状态的能力节点层，负责解析 / 清洗 / 分块 / 向量化 / 检索 / LLM 问答，通过内部 gRPC 与 core-api 双向通信并汇报任务进度与结果。向量存储默认使用 ChromaDB（HNSW 索引，适合大规模书库），也可切换为轻量的本地 numpy + JSON 方案。
 - **web-ui**（Vue 3 + TypeScript + Vite）：管理后台前端，包含仪表盘、书籍管理、任务监控、Token 管理、会话（问答）页面，支持中文简体/繁体与英文界面。
 
 详细需求、系统设计与开发计划见 `docs/` 目录：`需求文档.md`、`系统设计文档.md`、`开发技术文档.md`。

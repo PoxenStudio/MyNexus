@@ -5,6 +5,7 @@
 bin/
 *.exe
 *.out
+*.go.[0-9]*
 /Volumes/data/cache/go/
 *.log
 

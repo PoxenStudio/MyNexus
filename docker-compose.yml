@@ -1,5 +1,6 @@
 services:
   mynexus:
+    build: .
     image: poxenstudio/mynexus:latest
     ports:
       - "${MYNEXUS_PORT:-3000}:80"
@@ -19,4 +20,10 @@ services:
       # MYNEXUS_LLM_PROVIDER: ollama
       # MYNEXUS_LLM_OLLAMA_BASE_URL: http://host.docker.internal:11434
       # MYNEXUS_LLM_OLLAMA_MODEL: llama3
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     restart: unless-stopped
