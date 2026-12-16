@@ -5,6 +5,7 @@ import { useRoute, useRouter } from "vue-router";
 import * as chatApi from "../api/chat";
 import * as booksApi from "../api/books";
 import AppIcon from "../components/AppIcon.vue";
+import ConfirmDialog from "../components/ConfirmDialog.vue";
 import MarkdownContent from "../components/MarkdownContent.vue";
 import MindmapView from "../components/MindmapView.vue";
 
@@ -188,8 +189,18 @@ async function onSend() {
   }
 }
 
-async function onDelete(id: string) {
-  if (!confirm(t("common.confirmDelete"))) return;
+const deleteDialogOpen = ref(false);
+const deleteTargetId = ref<string | null>(null);
+
+function askDelete(id: string) {
+  deleteTargetId.value = id;
+  deleteDialogOpen.value = true;
+}
+
+async function onConfirmDelete() {
+  const id = deleteTargetId.value;
+  deleteTargetId.value = null;
+  if (!id) return;
   await chatApi.deleteSession(id);
   if (activeSessionId.value === id) newSession();
   await loadSessions();
@@ -279,7 +290,7 @@ onMounted(async () => {
             type="button"
             :title="t('common.delete')"
             :aria-label="t('common.delete')"
-            @click.stop="onDelete(s.id)"
+            @click.stop="askDelete(s.id)"
           >
             <AppIcon name="trash" :size="15" />
           </button>
@@ -340,6 +351,16 @@ onMounted(async () => {
         </button>
       </form>
     </div>
+
+    <ConfirmDialog
+      v-model="deleteDialogOpen"
+      :title="t('common.delete')"
+      :message="t('common.confirmDelete')"
+      :confirm-text="t('common.delete')"
+      :cancel-text="t('common.cancel')"
+      danger
+      @confirm="onConfirmDelete"
+    />
   </section>
 </template>
 

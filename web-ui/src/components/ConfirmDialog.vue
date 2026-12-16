@@ -2,13 +2,7 @@
 import { useI18n } from "vue-i18n";
 import AppDialog from "./AppDialog.vue";
 
-// Reusable replacement for the browser's native confirm() — same title-bar +
-// message + confirm/cancel-button shape as AppDialog's other consumers
-// (e.g. AdminAccountView.vue's change-password dialog), just pre-wired for
-// the "are you sure?" case: title, a message body, and Cancel/Confirm
-// buttons that close the dialog and emit which one was picked. Callers stay
-// in charge of the actual action (do it in the @confirm handler) — this
-// component only owns the yes/no prompt, not what happens after.
+// Reusable replacement for the browser's native confirm()
 withDefaults(
   defineProps<{
     modelValue: boolean;
@@ -16,9 +10,6 @@ withDefaults(
     message: string;
     confirmText?: string;
     cancelText?: string;
-    // Red confirm button for destructive/irreversible actions (delete-like);
-    // the default accent color is for anything else that just warrants a
-    // heads-up (e.g. "this will overwrite existing data").
     danger?: boolean;
   }>(),
   { confirmText: "", cancelText: "", danger: false },

@@ -13,6 +13,7 @@ import {
 import { apiClient } from "../../api/client";
 import { fetchSettings } from "../../api/system";
 import MyBooksImportDialog from "../../components/MyBooksImportDialog.vue";
+import ConfirmDialog from "../../components/ConfirmDialog.vue";
 
 const { t } = useI18n();
 const books = ref<Book[]>([]);
@@ -91,10 +92,81 @@ function onDrop(e: DragEvent) {
   if (files?.length) doUploadMany([...files]);
 }
 
-async function onDelete(id: string) {
-  if (!confirm(t("common.confirmDelete"))) return;
-  await deleteBook(id);
-  await load();
+type PendingKind = "delete" | "bulkDelete" | "bulkRebuild";
+const confirmOpen = ref(false);
+const pendingKind = ref<PendingKind | null>(null);
+const pendingBookId = ref<string | null>(null);
+
+const confirmTitle = computed(() => {
+  if (pendingKind.value === "bulkDelete") return t("books.bulkDelete");
+  if (pendingKind.value === "bulkRebuild") return t("books.bulkRebuild");
+  return t("common.delete");
+});
+
+const confirmMessage = computed(() => {
+  if (pendingKind.value === "bulkDelete") return t("books.confirmBulkDelete", { count: selected.value.size });
+  if (pendingKind.value === "bulkRebuild") return t("books.confirmBulkRebuild", { count: selected.value.size });
+  return t("common.confirmDelete");
+});
+
+const confirmDanger = computed(() => pendingKind.value !== "bulkRebuild");
+
+function askDelete(id: string) {
+  pendingKind.value = "delete";
+  pendingBookId.value = id;
+  confirmOpen.value = true;
+}
+
+function askBulkDelete() {
+  pendingKind.value = "bulkDelete";
+  pendingBookId.value = null;
+  confirmOpen.value = true;
+}
+
+function askBulkRebuild() {
+  pendingKind.value = "bulkRebuild";
+  pendingBookId.value = null;
+  confirmOpen.value = true;
+}
+
+async function onConfirmAction() {
+  const kind = pendingKind.value;
+  const id = pendingBookId.value;
+  pendingKind.value = null;
+  pendingBookId.value = null;
+  if (kind === "delete" && id) {
+    await deleteBook(id);
+    await load();
+    return;
+  }
+  if (kind === "bulkDelete") await runBulkDelete();
+  if (kind === "bulkRebuild") await runBulkRebuild();
+}
+
+async function runBulkDelete() {
+  bulkRunning.value = true;
+  bulkErrors.value = [];
+  try {
+    const results = await bulkDeleteBooks([...selected.value]);
+    bulkErrors.value = results.filter((r) => !r.ok).map((r) => `${r.id}: ${r.error}`);
+    selected.value = new Set();
+    await load();
+  } finally {
+    bulkRunning.value = false;
+  }
+}
+
+async function runBulkRebuild() {
+  bulkRunning.value = true;
+  bulkErrors.value = [];
+  try {
+    const results = await bulkRebuildBooks([...selected.value]);
+    bulkErrors.value = results.filter((r) => !r.ok).map((r) => `${r.id}: ${r.error}`);
+    selected.value = new Set();
+    await load();
+  } finally {
+    bulkRunning.value = false;
+  }
 }
 
 async function onRebuild(id: string) {
@@ -111,34 +183,6 @@ function toggleOne(id: string) {
   if (next.has(id)) next.delete(id);
   else next.add(id);
   selected.value = next;
-}
-
-async function onBulkDelete() {
-  if (!confirm(t("books.confirmBulkDelete", { count: selected.value.size }))) return;
-  bulkRunning.value = true;
-  bulkErrors.value = [];
-  try {
-    const results = await bulkDeleteBooks([...selected.value]);
-    bulkErrors.value = results.filter((r) => !r.ok).map((r) => `${r.id}: ${r.error}`);
-    selected.value = new Set();
-    await load();
-  } finally {
-    bulkRunning.value = false;
-  }
-}
-
-async function onBulkRebuild() {
-  if (!confirm(t("books.confirmBulkRebuild", { count: selected.value.size }))) return;
-  bulkRunning.value = true;
-  bulkErrors.value = [];
-  try {
-    const results = await bulkRebuildBooks([...selected.value]);
-    bulkErrors.value = results.filter((r) => !r.ok).map((r) => `${r.id}: ${r.error}`);
-    selected.value = new Set();
-    await load();
-  } finally {
-    bulkRunning.value = false;
-  }
 }
 
 onMounted(load);
@@ -220,8 +264,8 @@ onMounted(load);
 
     <div v-if="someSelected" class="bulk-bar">
       <span>{{ t("books.selectedCount", { count: selected.size }) }}</span>
-      <button class="ghost" :disabled="bulkRunning" @click="onBulkRebuild">{{ t("books.bulkRebuild") }}</button>
-      <button class="ghost danger" :disabled="bulkRunning" @click="onBulkDelete">{{ t("books.bulkDelete") }}</button>
+      <button class="ghost" :disabled="bulkRunning" @click="askBulkRebuild">{{ t("books.bulkRebuild") }}</button>
+      <button class="ghost danger" :disabled="bulkRunning" @click="askBulkDelete">{{ t("books.bulkDelete") }}</button>
     </div>
     <ul v-if="bulkErrors.length" class="bulk-errors">
       <li v-for="(err, i) in bulkErrors" :key="i">{{ err }}</li>
@@ -277,7 +321,7 @@ onMounted(load);
             <td>{{ new Date(b.updated_at).toLocaleString() }}</td>
             <td class="actions">
               <button class="ghost" @click="onRebuild(b.id)">{{ t("books.rebuild") }}</button>
-              <button class="ghost" @click="onDelete(b.id)">{{ t("common.delete") }}</button>
+              <button class="ghost" @click="askDelete(b.id)">{{ t("common.delete") }}</button>
             </td>
           </tr>
         </tbody>
@@ -286,6 +330,16 @@ onMounted(load);
     <p v-else>{{ t("common.empty") }}</p>
 
     <MyBooksImportDialog v-model="mybooksDialogOpen" @imported="load" />
+
+    <ConfirmDialog
+      v-model="confirmOpen"
+      :title="confirmTitle"
+      :message="confirmMessage"
+      :confirm-text="t('common.confirm')"
+      :cancel-text="t('common.cancel')"
+      :danger="confirmDanger"
+      @confirm="onConfirmAction"
+    />
   </section>
 </template>
 

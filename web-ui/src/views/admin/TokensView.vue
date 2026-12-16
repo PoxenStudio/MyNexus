@@ -2,6 +2,7 @@
 import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { createToken, listTokens, revokeToken, type ApiToken } from "../../api/tokens";
+import ConfirmDialog from "../../components/ConfirmDialog.vue";
 
 const { t } = useI18n();
 const tokens = ref<ApiToken[]>([]);
@@ -9,6 +10,8 @@ const loading = ref(true);
 const alias = ref("");
 const creating = ref(false);
 const justCreated = ref<{ token: string; alias: string } | null>(null);
+const revokeDialogOpen = ref(false);
+const revokeTarget = ref<ApiToken | null>(null);
 
 async function load() {
   loading.value = true;
@@ -31,9 +34,15 @@ async function onCreate() {
   }
 }
 
-async function onRevoke(id: string) {
-  if (!confirm(t("common.confirmRevoke"))) return;
-  await revokeToken(id);
+function askRevoke(tk: ApiToken) {
+  revokeTarget.value = tk;
+  revokeDialogOpen.value = true;
+}
+
+async function onConfirmRevoke() {
+  if (!revokeTarget.value) return;
+  await revokeToken(revokeTarget.value.id);
+  revokeTarget.value = null;
   await load();
 }
 
@@ -77,12 +86,22 @@ onMounted(load);
           <td>{{ new Date(tk.created_at).toLocaleString() }}</td>
           <td>{{ tk.is_revoked ? t("tokens.revoked") : t("tokens.active") }}</td>
           <td>
-            <button v-if="!tk.is_revoked" class="ghost" @click="onRevoke(tk.id)">{{ t("common.revoke") }}</button>
+            <button v-if="!tk.is_revoked" class="ghost" @click="askRevoke(tk)">{{ t("common.revoke") }}</button>
           </td>
         </tr>
       </tbody>
     </table>
     <p v-else>{{ t("common.empty") }}</p>
+
+    <ConfirmDialog
+      v-model="revokeDialogOpen"
+      :title="t('common.revoke')"
+      :message="t('common.confirmRevoke')"
+      :confirm-text="t('common.revoke')"
+      :cancel-text="t('common.cancel')"
+      danger
+      @confirm="onConfirmRevoke"
+    />
   </section>
 </template>
 

@@ -19,6 +19,14 @@ const auth = useAuthStore();
 const users = ref<AppUser[]>([]);
 const loading = ref(true);
 
+const errorDialogOpen = ref(false);
+const errorDialogMessage = ref("");
+
+function showError(message: string) {
+  errorDialogMessage.value = message;
+  errorDialogOpen.value = true;
+}
+
 async function load() {
   loading.value = true;
   try {
@@ -67,7 +75,7 @@ async function onRoleChange(u: AppUser, role: string) {
     await setUserRole(u.id, role);
     await load();
   } catch (e: any) {
-    alert(e?.response?.data?.error || t("users.updateError"));
+    showError(e?.response?.data?.error || t("users.updateError"));
     await load(); // revert the <select> to the server's actual value
   }
 }
@@ -88,7 +96,7 @@ async function onConfirmToggleStatus() {
     await setUserStatus(statusTarget.value.id, nextStatus);
     await load();
   } catch (e: any) {
-    alert(e?.response?.data?.error || t("users.updateError"));
+    showError(e?.response?.data?.error || t("users.updateError"));
   }
 }
 
@@ -231,6 +239,13 @@ async function onResetPassword() {
       :danger="statusTarget?.status === 'active'"
       @confirm="onConfirmToggleStatus"
     />
+
+    <AppDialog v-model="errorDialogOpen" :title="t('users.updateError')">
+      <p class="dialog-message">{{ errorDialogMessage }}</p>
+      <div class="dialog-actions">
+        <button type="button" class="primary" @click="errorDialogOpen = false">{{ t("common.close") }}</button>
+      </div>
+    </AppDialog>
   </section>
 </template>
 
@@ -312,6 +327,10 @@ button.ghost:hover {
   display: flex;
   justify-content: flex-end;
   gap: 0.5rem;
+}
+.dialog-message {
+  margin: 0 0 1rem;
+  line-height: 1.6;
 }
 .error {
   color: #d33;
