@@ -45,7 +45,7 @@ func (s *TaskService) CreateTask(bookID, userID, taskType string) (*models.Task,
 func (s *TaskService) GetTask(id string) (*models.Task, error) {
 	row := s.db.QueryRow(
 		`SELECT id, book_id, user_id, type, status, progress, error_msg, stages_log,
-			COALESCE(dispatched_at, ''), created_at, updated_at
+			dispatched_at, created_at, updated_at
 		 FROM tasks WHERE id = ?`, id)
 	return scanTask(row)
 }
@@ -53,7 +53,7 @@ func (s *TaskService) GetTask(id string) (*models.Task, error) {
 func (s *TaskService) GetLatestTask(bookID, taskType string) (*models.Task, error) {
 	row := s.db.QueryRow(
 		`SELECT id, book_id, user_id, type, status, progress, error_msg, stages_log,
-			COALESCE(dispatched_at, ''), created_at, updated_at
+			dispatched_at, created_at, updated_at
 		 FROM tasks WHERE book_id = ? AND type = ?
 		 ORDER BY created_at DESC, id DESC LIMIT 1`,
 		bookID, taskType,
@@ -64,7 +64,7 @@ func (s *TaskService) GetLatestTask(bookID, taskType string) (*models.Task, erro
 func (s *TaskService) GetLatestTaskAfter(bookID, taskType, createdAt string) (*models.Task, error) {
 	row := s.db.QueryRow(
 		`SELECT id, book_id, user_id, type, status, progress, error_msg, stages_log,
-			COALESCE(dispatched_at, ''), created_at, updated_at
+			dispatched_at, created_at, updated_at
 		 FROM tasks WHERE book_id = ? AND type = ? AND created_at >= ?
 		 ORDER BY created_at DESC, id DESC LIMIT 1`,
 		bookID, taskType, createdAt,
@@ -99,7 +99,7 @@ func (s *TaskService) ListTasks(page, size int, status, bookID string) ([]models
 	listArgs := append(append([]any{}, args...), size, (page-1)*size)
 	rows, err := s.db.Query(
 		`SELECT id, book_id, user_id, type, status, progress, error_msg, stages_log,
-			COALESCE(dispatched_at, ''), created_at, updated_at
+			dispatched_at, created_at, updated_at
 		 FROM tasks `+where+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, listArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list tasks: %w", err)
@@ -122,7 +122,7 @@ func (s *TaskService) ListTasks(page, size int, status, bookID string) ([]models
 // internal/dispatch.Dispatcher's queue again instead of bypassing the
 // worker.max_concurrent_tasks cap (see task_handler.go's Retry).
 func (s *TaskService) Retry(id string) error {
-	if err := s.transition(id, models.TaskStatusPending, 0, "", "retry", ""); err != nil {
+	if err := s.transitionState(id, models.TaskStatusPending, 0, "", "retry", "", true); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(`UPDATE tasks SET dispatched_at = NULL WHERE id = ?`, id)
@@ -158,7 +158,7 @@ func (s *TaskService) CountDispatched(taskType string) (int, error) {
 func (s *TaskService) NextQueued(taskType string) (*models.Task, error) {
 	row := s.db.QueryRow(
 		`SELECT id, book_id, user_id, type, status, progress, error_msg, stages_log,
-			COALESCE(dispatched_at, ''), created_at, updated_at
+			dispatched_at, created_at, updated_at
 		 FROM tasks WHERE type = ? AND status = ? AND dispatched_at IS NULL
 		 ORDER BY created_at ASC LIMIT 1`,
 		taskType, models.TaskStatusPending,
@@ -228,10 +228,17 @@ func (s *TaskService) FailOrphanedSummarize(reason string) ([]models.Task, error
 }
 
 func (s *TaskService) queryOrphaned(taskType string) ([]models.Task, error) {
+	query := `SELECT id, book_id, user_id, type, status, progress, error_msg, stages_log,
+			dispatched_at, created_at, updated_at
+		 FROM tasks WHERE type = ? AND status IN (?, ?)`
+	if taskType == models.TaskTypeIngest {
+		// Only requeue ingest tasks that were actually handed to Worker; queued
+		// tasks with dispatched_at IS NULL are waiting on capacity and must not
+		// accumulate duplicate "requeued" log entries while Worker is down.
+		query += ` AND dispatched_at IS NOT NULL`
+	}
 	rows, err := s.db.Query(
-		`SELECT id, book_id, user_id, type, status, progress, error_msg, stages_log,
-			COALESCE(dispatched_at, ''), created_at, updated_at
-		 FROM tasks WHERE type = ? AND status IN (?, ?)`,
+		query,
 		taskType, models.TaskStatusPending, models.TaskStatusProcessing,
 	)
 	if err != nil {
@@ -254,7 +261,7 @@ func (s *TaskService) queryOrphaned(taskType string) ([]models.Task, error) {
 func (s *TaskService) ListActiveByBook(bookID string) ([]models.Task, error) {
 	rows, err := s.db.Query(
 		`SELECT id, book_id, user_id, type, status, progress, error_msg, stages_log,
-			COALESCE(dispatched_at, ''), created_at, updated_at
+			dispatched_at, created_at, updated_at
 		 FROM tasks WHERE book_id = ? AND status IN (?, ?)`,
 		bookID, models.TaskStatusPending, models.TaskStatusProcessing,
 	)
@@ -335,6 +342,18 @@ func (s *TaskService) Cancel(id string) error {
 // (progress ticks from Worker, completion, failure, manual retry) leaves a
 // timestamped trail — not just the latest flat error_msg.
 func (s *TaskService) transition(id, status string, progress int, errMsg, stage, stageMessage string) error {
+	return s.transitionState(id, status, progress, errMsg, stage, stageMessage, false)
+}
+
+func (s *TaskService) transitionState(id, status string, progress int, errMsg, stage, stageMessage string, allowTerminal bool) error {
+	var currentStatus string
+	if err := s.db.QueryRow(`SELECT status FROM tasks WHERE id = ?`, id).Scan(&currentStatus); err != nil {
+		return err
+	}
+	if !allowTerminal && (currentStatus == models.TaskStatusCompleted || currentStatus == models.TaskStatusFailed || currentStatus == models.TaskStatusCanceled) {
+		return nil
+	}
+
 	stagesLog, err := s.appendStageLog(id, stage, stageMessage, progress)
 	if err != nil {
 		return err
@@ -372,13 +391,15 @@ func scanTask(row rowScanner) (*models.Task, error) {
 
 func scanTaskRows(row rowScanner) (*models.Task, error) {
 	var t models.Task
+	var dispatchedAt sql.NullString
 	err := row.Scan(&t.ID, &t.BookID, &t.UserID, &t.Type, &t.Status, &t.Progress, &t.ErrorMsg,
-		&t.StagesLog, &t.DispatchedAt, &t.CreatedAt, &t.UpdatedAt)
+		&t.StagesLog, &dispatchedAt, &t.CreatedAt, &t.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, err
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scan task: %w", err)
 	}
+	t.DispatchedAt = dispatchedAt.String
 	return &t, nil
 }

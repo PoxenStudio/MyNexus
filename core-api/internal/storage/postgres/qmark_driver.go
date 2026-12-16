@@ -27,14 +27,83 @@ func rebind(query string) string {
 	var b strings.Builder
 	b.Grow(len(query) + 8)
 	n := 0
-	for _, r := range query {
-		if r == '?' {
+	for i := 0; i < len(query); {
+		ch := query[i]
+		switch {
+		case ch == '\'':
+			start := i
+			i++
+			for i < len(query) {
+				if query[i] == '\'' {
+					i++
+					if i < len(query) && query[i] == '\'' {
+						i++
+						continue
+					}
+					break
+				}
+				i++
+			}
+			b.WriteString(query[start:i])
+		case ch == '"':
+			start := i
+			i++
+			for i < len(query) {
+				if query[i] == '"' {
+					i++
+					if i < len(query) && query[i] == '"' {
+						i++
+						continue
+					}
+					break
+				}
+				i++
+			}
+			b.WriteString(query[start:i])
+		case ch == '-' && i+1 < len(query) && query[i+1] == '-':
+			start := i
+			i += 2
+			for i < len(query) && query[i] != '\n' {
+				i++
+			}
+			b.WriteString(query[start:i])
+		case ch == '/' && i+1 < len(query) && query[i+1] == '*':
+			start := i
+			i += 2
+			for i+1 < len(query) && !(query[i] == '*' && query[i+1] == '/') {
+				i++
+			}
+			if i+1 < len(query) {
+				i += 2
+			} else {
+				i = len(query)
+			}
+			b.WriteString(query[start:i])
+		case ch == '$' && i+1 < len(query) && query[i+1] == '$':
+			start := i
+			end := strings.Index(query[i+2:], "$$")
+			if end >= 0 {
+				i = i + 2 + end + 2
+				b.WriteString(query[start:i])
+			} else {
+				b.WriteString(query[start:])
+				i = len(query)
+			}
+		case ch == '?':
+			if i+1 < len(query) && (query[i+1] == '?' || query[i+1] == '&' || query[i+1] == '|') {
+				b.WriteByte('?')
+				b.WriteByte(query[i+1])
+				i += 2
+				continue
+			}
 			n++
 			b.WriteByte('$')
 			b.WriteString(itoa(n))
-			continue
+			i++
+		default:
+			b.WriteByte(ch)
+			i++
 		}
-		b.WriteRune(r)
 	}
 	return b.String()
 }
@@ -113,4 +182,18 @@ func (c *qmarkConn) CheckNamedValue(nv *driver.NamedValue) error {
 		return chk.CheckNamedValue(nv)
 	}
 	return driver.ErrSkip
+}
+
+func (c *qmarkConn) ResetSession(ctx context.Context) error {
+	if sr, ok := c.Conn.(driver.SessionResetter); ok {
+		return sr.ResetSession(ctx)
+	}
+	return nil
+}
+
+func (c *qmarkConn) IsValid() bool {
+	if v, ok := c.Conn.(driver.Validator); ok {
+		return v.IsValid()
+	}
+	return true
 }

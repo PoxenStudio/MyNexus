@@ -359,7 +359,7 @@ func (s *TransferService) createJob(bookID, kind, uploadPath string) (*TransferJ
 		`INSERT INTO transfer_jobs
 		 (id, book_id, type, status, stage, progress, error_msg, upload_path, target_file_name,
 		  source_title, preview_json, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, 0, '', ?, '', '', '{}', ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, 0, '', ?, '', '', '', ?, ?)`,
 		job.ID, job.BookID, job.Type, job.Status, job.Stage, job.uploadPath, now, now,
 	)
 	if err != nil {
@@ -450,7 +450,7 @@ func (s *TransferService) runJob(id string) error {
 	case TransferTypeExport:
 		err = s.runExport(job)
 	case TransferTypeImport:
-		if job.Preview == "" {
+		if job.Preview == "" || job.Preview == "{}" {
 			err = s.runImportPreview(job)
 		} else {
 			err = s.runImport(job)
@@ -459,6 +459,9 @@ func (s *TransferService) runJob(id string) error {
 		err = fmt.Errorf("unsupported transfer type %q", job.Type)
 	}
 	if err != nil {
+		if job.Type == TransferTypeImport && job.uploadPath != "" {
+			_ = os.Remove(job.uploadPath)
+		}
 		if updateErr := s.updateJob(id, func(j *TransferJob) {
 			j.Status = TransferStatusFailed
 			j.Stage = "failed"
@@ -469,7 +472,7 @@ func (s *TransferService) runJob(id string) error {
 		s.releaseTransfer(id)
 		return err
 	}
-	if job.Type == TransferTypeExport || job.Preview != "" {
+	if job.Type == TransferTypeExport || (job.Preview != "" && job.Preview != "{}") {
 		s.releaseTransfer(id)
 	}
 	return nil
@@ -724,32 +727,35 @@ func (s *TransferService) runImport(job *TransferJob) error {
 		_ = s.worker.DeleteBook(stagingBookID)
 		return err
 	}
+	if err := s.worker.CommitBookVectorImport(job.BookID, stagingBookID, backupBookID); err != nil {
+		_ = s.worker.DeleteBook(stagingBookID)
+		return fmt.Errorf("commit imported vectors: %w", err)
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
-		_ = s.worker.DeleteBook(stagingBookID)
+		_ = s.worker.RollbackBookVectorImport(job.BookID, stagingBookID, backupBookID)
 		return fmt.Errorf("begin derived-data transaction: %w", err)
 	}
 	rollbackSQL := true
 	defer func() {
 		if rollbackSQL {
 			_ = tx.Rollback()
+			_ = s.worker.RollbackBookVectorImport(job.BookID, stagingBookID, backupBookID)
 		}
 	}()
 	if _, err := tx.Exec(`UPDATE books SET summary = ?, keywords = ?, reading_guide = ?, reference_index = ?, updated_at = ? WHERE id = ?`,
 		opened.book.Summary, string(validJSONOr(string(opened.book.Keywords), "[]")),
 		opened.book.ReadingGuide, opened.book.ReferenceIndex,
 		time.Now().UTC().Format(time.RFC3339Nano), job.BookID); err != nil {
-		_ = s.worker.DeleteBook(stagingBookID)
 		return fmt.Errorf("update imported book summary: %w", err)
 	}
+	sourceChapters := make(map[string]*archiveChapter, len(opened.chapters))
+	for i := range opened.chapters {
+		sourceChapters[opened.chapters[i].ID] = &opened.chapters[i]
+	}
 	for sourceID, targetID := range chapterMatches {
-		var source *archiveChapter
-		for i := range opened.chapters {
-			if opened.chapters[i].ID == sourceID {
-				source = &opened.chapters[i]
-				break
-			}
-		}
+		source := sourceChapters[sourceID]
 		if source == nil {
 			continue
 		}
@@ -758,16 +764,10 @@ func (s *TransferService) runImport(job *TransferJob) error {
 			source.Summary, string(validJSONOr(string(source.Keywords), "[]")),
 			string(validJSONOr(string(source.Definitions), "[]")), targetID, job.BookID,
 		); err != nil {
-			_ = s.worker.DeleteBook(stagingBookID)
 			return fmt.Errorf("update imported chapter summary: %w", err)
 		}
 	}
-	if err := s.worker.CommitBookVectorImport(job.BookID, stagingBookID, backupBookID); err != nil {
-		return fmt.Errorf("commit imported vectors: %w", err)
-	}
 	if err := tx.Commit(); err != nil {
-		rollbackSQL = false
-		_ = s.worker.RollbackBookVectorImport(job.BookID, stagingBookID, backupBookID)
 		return fmt.Errorf("commit imported book data: %w", err)
 	}
 	rollbackSQL = false

@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"google.golang.org/grpc/connectivity"
@@ -228,9 +232,33 @@ func main() {
 	}()
 
 	router := api.NewRouter(cfg, store, workerClient, dispatcher)
-
-	log.Printf("core-api listening on :%s (storage=%s)", cfg.Server.Port, cfg.Storage.Database)
-	if err := router.Run(":" + cfg.Server.Port); err != nil {
-		log.Fatal(err)
+	httpSrv := &http.Server{
+		Addr:    ":" + cfg.Server.Port,
+		Handler: router,
 	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("core-api listening on :%s (storage=%s)", cfg.Server.Port, cfg.Storage.Database)
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	select {
+	case err := <-errCh:
+		log.Fatalf("http server failed: %v", err)
+	case sig := <-sigCh:
+		log.Printf("received signal %s, shutting down gracefully...", sig)
+	}
+
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelShutdown()
+	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("http shutdown error: %v", err)
+	}
+	cancelHealth()
+	grpcSrv.GracefulStop()
 }

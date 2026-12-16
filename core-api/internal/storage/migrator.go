@@ -101,7 +101,7 @@ func idempotentErr(err error) bool {
 	if strings.Contains(msg, "already exists") {
 		return true
 	}
-	if strings.Contains(msg, "42701") || strings.Contains(msg, "42P07") {
+	if strings.Contains(msg, "42701") || strings.Contains(msg, "42p07") {
 		return true
 	}
 	return false
@@ -118,11 +118,23 @@ func applyMigration(db *sql.DB, name, script string) error {
 	// protocol (used by *sql.DB's prepared-statement path) rejects multiple
 	// statements in a single Exec, unlike SQLite's driver.
 	for _, stmt := range splitStatements(script) {
+		// Wrap each statement in a SAVEPOINT so an idempotent error on
+		// Postgres does not leave the outer transaction aborted (25P02).
+		_, spErr := tx.Exec(`SAVEPOINT sp_migration`)
 		if _, err := tx.Exec(stmt); err != nil {
 			if idempotentErr(err) {
+				if spErr == nil {
+					if _, rbErr := tx.Exec(`ROLLBACK TO SAVEPOINT sp_migration`); rbErr != nil {
+						return fmt.Errorf("rollback savepoint %s: %w", name, rbErr)
+					}
+					_, _ = tx.Exec(`RELEASE SAVEPOINT sp_migration`)
+				}
 				continue
 			}
 			return fmt.Errorf("apply migration %s: %w", name, err)
+		}
+		if spErr == nil {
+			_, _ = tx.Exec(`RELEASE SAVEPOINT sp_migration`)
 		}
 	}
 	if _, err := tx.Exec(`INSERT INTO schema_migrations (name) VALUES (?)`, name); err != nil {
