@@ -43,13 +43,18 @@ func RequireExportToken() gin.HandlerFunc {
 // If MYNEXUS_API_TOKEN is set, it acts as a global static token that grants
 // admin access to every endpoint — handy for Docker-to-Docker integration
 // where you want a single known token instead of provisioning one per user.
+//
+// Chat requests authenticated by either the static token or a per-user API
+// token may carry X-MyBooks-User-ID to act as that external MyBooks reader;
+// session cookies must not, since a browser session cannot be trusted to
+// assert someone else's identity.
 func RequireAuth(sessions *auth.SessionManager, tokens *service.TokenService, tokenPrefix string) gin.HandlerFunc {
 	staticToken := os.Getenv("MYNEXUS_API_TOKEN")
 	return func(c *gin.Context) {
 		if sid, err := c.Cookie(auth.SessionCookieName); err == nil {
 			if userID, username, role, ok := sessions.Validate(sid); ok {
 				if isChatRequest(c.Request.URL.Path) && c.GetHeader("X-MyBooks-User-ID") != "" {
-					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "external user identity requires the MyNexus integration token"})
+					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "external user identity requires a MyNexus API token"})
 					return
 				}
 				c.Set("admin_user_id", userID)
@@ -68,25 +73,14 @@ func RequireAuth(sessions *auth.SessionManager, tokens *service.TokenService, to
 					c.Set("user_id", "system")
 					c.Set("role", "admin")
 					c.Set("actor", "env:MYNEXUS_API_TOKEN")
-					if isChatRequest(c.Request.URL.Path) {
-						if externalUserID := c.GetHeader("X-MyBooks-User-ID"); externalUserID != "" {
-							id, err := strconv.ParseInt(externalUserID, 10, 64)
-							if err != nil || id <= 0 {
-								c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "X-MyBooks-User-ID must be a positive integer"})
-								return
-							}
-							c.Set("user_id", "mybooks:"+strconv.FormatInt(id, 10))
-						}
+					if !applyMyBooksIdentity(c) {
+						return
 					}
 					c.Next()
 					return
 				}
 				if strings.HasPrefix(raw, tokenPrefix) {
 					if userID, alias, valid := tokens.Authenticate(raw); valid {
-						if isChatRequest(c.Request.URL.Path) && c.GetHeader("X-MyBooks-User-ID") != "" {
-							c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "external user identity requires the MyNexus integration token"})
-							return
-						}
 						c.Set("user_id", userID)
 						c.Set("role", "admin")
 						actor := "token"
@@ -94,6 +88,9 @@ func RequireAuth(sessions *auth.SessionManager, tokens *service.TokenService, to
 							actor = "token:" + alias
 						}
 						c.Set("actor", actor)
+						if !applyMyBooksIdentity(c) {
+							return
+						}
 						c.Next()
 						return
 					}
@@ -109,6 +106,25 @@ func RequireAuth(sessions *auth.SessionManager, tokens *service.TokenService, to
 
 func isChatRequest(path string) bool {
 	return strings.HasPrefix(path, "/api/v1/chat/")
+}
+
+// applyMyBooksIdentity maps X-MyBooks-User-ID on chat requests to the
+// mybooks:<id> identity. It returns false after writing an error response.
+func applyMyBooksIdentity(c *gin.Context) bool {
+	if !isChatRequest(c.Request.URL.Path) {
+		return true
+	}
+	externalUserID := c.GetHeader("X-MyBooks-User-ID")
+	if externalUserID == "" {
+		return true
+	}
+	id, err := strconv.ParseInt(externalUserID, 10, 64)
+	if err != nil || id <= 0 {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "X-MyBooks-User-ID must be a positive integer"})
+		return false
+	}
+	c.Set("user_id", "mybooks:"+strconv.FormatInt(id, 10))
+	return true
 }
 
 // RequireAdmin gates routes to the "admin" role only — plain "user" accounts
