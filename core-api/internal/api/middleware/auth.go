@@ -80,9 +80,9 @@ func RequireAuth(sessions *auth.SessionManager, tokens *service.TokenService, to
 					return
 				}
 				if strings.HasPrefix(raw, tokenPrefix) {
-					if userID, alias, valid := tokens.Authenticate(raw); valid {
+					if userID, role, alias, valid := tokens.Authenticate(raw); valid {
 						c.Set("user_id", userID)
-						c.Set("role", "admin")
+						c.Set("role", role)
 						actor := "token"
 						if alias != "" {
 							actor = "token:" + alias

@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"mynexus/core-api/internal/auth"
 	"mynexus/core-api/internal/models"
 	"mynexus/core-api/internal/service"
 )
@@ -15,12 +16,13 @@ import (
 // are behind middleware.RequireAdmin (see router.go) — a plain "user" role
 // account never reaches these.
 type UserHandler struct {
-	users *service.UserService
-	audit *service.AuditService
+	users    *service.UserService
+	sessions *auth.SessionManager
+	audit    *service.AuditService
 }
 
-func NewUserHandler(users *service.UserService, audit *service.AuditService) *UserHandler {
-	return &UserHandler{users: users, audit: audit}
+func NewUserHandler(users *service.UserService, sessions *auth.SessionManager, audit *service.AuditService) *UserHandler {
+	return &UserHandler{users: users, sessions: sessions, audit: audit}
 }
 
 type userDTO struct {
@@ -75,8 +77,8 @@ func (h *UserHandler) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "role must be 'admin' or 'user'"})
 		return
 	}
-	if len(req.Password) < 4 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "password must be at least 4 characters"})
+	if err := auth.ValidatePassword(req.Password); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -119,6 +121,9 @@ func (h *UserHandler) SetRole(c *gin.Context) {
 	if h.handleUserErr(c, err) {
 		return
 	}
+	if h.sessions != nil {
+		h.sessions.DeleteByUser(id)
+	}
 	if actor, ok := c.Get("actor"); ok {
 		_ = h.audit.Log(actor.(string), "user.set_role", "user", id, req.Role)
 	}
@@ -149,6 +154,9 @@ func (h *UserHandler) SetStatus(c *gin.Context) {
 	if h.handleUserErr(c, err) {
 		return
 	}
+	if h.sessions != nil && req.Status != models.StatusActive {
+		h.sessions.DeleteByUser(id)
+	}
 	if actor, ok := c.Get("actor"); ok {
 		_ = h.audit.Log(actor.(string), "user.set_status", "user", id, req.Status)
 	}
@@ -166,14 +174,17 @@ func (h *UserHandler) ResetPassword(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "new_password is required"})
 		return
 	}
-	if len(req.NewPassword) < 4 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "new password must be at least 4 characters"})
+	if err := auth.ValidatePassword(req.NewPassword); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
 	err := h.users.AdminResetPassword(id, req.NewPassword)
 	if h.handleUserErr(c, err) {
 		return
+	}
+	if h.sessions != nil {
+		h.sessions.DeleteByUser(id)
 	}
 	if actor, ok := c.Get("actor"); ok {
 		_ = h.audit.Log(actor.(string), "user.reset_password", "user", id, "")

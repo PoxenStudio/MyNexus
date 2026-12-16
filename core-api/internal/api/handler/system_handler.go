@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -15,11 +16,15 @@ import (
 	"mynexus/core-api/internal/api/dto"
 	"mynexus/core-api/internal/config"
 	"mynexus/core-api/internal/coordinator"
+	"mynexus/core-api/internal/security"
 	"mynexus/core-api/internal/service"
 	"mynexus/core-api/internal/storage"
 )
 
+const SecretMask = "********"
+
 type SystemHandler struct {
+	mu     sync.RWMutex
 	cfg    config.Config
 	store  storage.Database
 	worker *coordinator.WorkerClient
@@ -31,14 +36,18 @@ func NewSystemHandler(cfg config.Config, store storage.Database, worker *coordin
 }
 
 func (h *SystemHandler) Health(c *gin.Context) {
-	dbStatus := "ok"
 	if err := h.store.Health(); err != nil {
-		dbStatus = "error: " + err.Error()
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"status":   "degraded",
+			"service":  "core-api",
+			"database": "unavailable",
+		})
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"status":   "ok",
 		"service":  "core-api",
-		"database": dbStatus,
+		"database": "ok",
 	})
 }
 
@@ -64,25 +73,57 @@ func (h *SystemHandler) Stats(c *gin.Context) {
 // Config exposes feature toggles the web-ui needs before rendering nav/routes
 // — currently just whether the conversation ("会话") page is enabled.
 func (h *SystemHandler) Config(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"chat_enabled": h.cfg.Chat.Enabled})
+	h.mu.RLock()
+	chatEnabled := h.cfg.Chat.Enabled
+	mybooksConfigured := strings.TrimSpace(h.cfg.MyBooks.BaseURL) != ""
+	h.mu.RUnlock()
+	c.JSON(http.StatusOK, gin.H{
+		"chat_enabled":       chatEnabled,
+		"mybooks_configured": mybooksConfigured,
+	})
+}
+
+func maskSecret(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return ""
+	}
+	return SecretMask
+}
+
+func preserveIfMasked(submitted, existing string) string {
+	if submitted == SecretMask {
+		return existing
+	}
+	return submitted
+}
+
+func maskSystemSettings(s dto.SystemSettings) dto.SystemSettings {
+	s.Storage.Postgres.DSN = maskSecret(s.Storage.Postgres.DSN)
+	s.Embedding.OpenAI.APIKey = maskSecret(s.Embedding.OpenAI.APIKey)
+	s.Embedding.Ollama.APIKey = maskSecret(s.Embedding.Ollama.APIKey)
+	s.LLM.OpenAI.APIKey = maskSecret(s.LLM.OpenAI.APIKey)
+	s.LLM.Ollama.APIKey = maskSecret(s.LLM.Ollama.APIKey)
+	s.MyBooks.Password = maskSecret(s.MyBooks.Password)
+	return s
 }
 
 // Settings returns every config.yaml section the system settings page can
 // edit (everything except server/auth — see dto.SystemSettings), read fresh
 // from disk rather than the in-memory h.cfg so it reflects any change made
 // since this process started (e.g. a hand-edit, or another admin's save).
+// Sensitive credential fields are masked before returning to the browser.
 func (h *SystemHandler) Settings(c *gin.Context) {
 	cfg, err := config.LoadFromFile()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, dto.SystemSettings{
+	c.JSON(http.StatusOK, maskSystemSettings(dto.SystemSettings{
 		Storage: cfg.Storage, Worker: cfg.Worker, Embedding: cfg.Embedding,
 		LLM: cfg.LLM, Splitter: cfg.Splitter, I18n: cfg.I18n, Chat: cfg.Chat,
 		Keyword: cfg.Keyword, Retrieval: cfg.Retrieval, Debug: cfg.Debug, Summary: cfg.Summary,
 		MyBooks: cfg.MyBooks,
-	})
+	}))
 }
 
 // SaveSettings rewrites config.yaml with the submitted sections, leaving
@@ -102,11 +143,20 @@ func (h *SystemHandler) SaveSettings(c *gin.Context) {
 		return
 	}
 
+	h.mu.Lock()
 	onDisk, err := config.LoadFromFile()
 	if err != nil {
+		h.mu.Unlock()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "read current config: " + err.Error()})
 		return
 	}
+
+	body.Storage.Postgres.DSN = preserveIfMasked(body.Storage.Postgres.DSN, onDisk.Storage.Postgres.DSN)
+	body.Embedding.OpenAI.APIKey = preserveIfMasked(body.Embedding.OpenAI.APIKey, onDisk.Embedding.OpenAI.APIKey)
+	body.Embedding.Ollama.APIKey = preserveIfMasked(body.Embedding.Ollama.APIKey, onDisk.Embedding.Ollama.APIKey)
+	body.LLM.OpenAI.APIKey = preserveIfMasked(body.LLM.OpenAI.APIKey, onDisk.LLM.OpenAI.APIKey)
+	body.LLM.Ollama.APIKey = preserveIfMasked(body.LLM.Ollama.APIKey, onDisk.LLM.Ollama.APIKey)
+	body.MyBooks.Password = preserveIfMasked(body.MyBooks.Password, onDisk.MyBooks.Password)
 
 	onDisk.Storage = body.Storage
 	onDisk.Worker = body.Worker
@@ -122,9 +172,22 @@ func (h *SystemHandler) SaveSettings(c *gin.Context) {
 	onDisk.MyBooks = body.MyBooks
 
 	if err := config.SaveToFile(onDisk); err != nil {
+		h.mu.Unlock()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "write config: " + err.Error()})
 		return
 	}
+	h.cfg.Worker = body.Worker
+	h.cfg.Embedding = body.Embedding
+	h.cfg.LLM = body.LLM
+	h.cfg.Splitter = body.Splitter
+	h.cfg.I18n = body.I18n
+	h.cfg.Chat = body.Chat
+	h.cfg.Keyword = body.Keyword
+	h.cfg.Retrieval = body.Retrieval
+	h.cfg.Debug = body.Debug
+	h.cfg.Summary = body.Summary
+	h.cfg.MyBooks = body.MyBooks
+	h.mu.Unlock()
 
 	if actor, ok := c.Get("actor"); ok {
 		_ = h.audit.Log(actor.(string), "system.save_settings", "system_settings", "", "")
@@ -136,7 +199,9 @@ func (h *SystemHandler) SaveSettings(c *gin.Context) {
 	// autorestart=true brings it back; in local `make dev-up` mode the
 	// foreground python process exits — that one does NOT auto-recover,
 	// same as before (see .claude/memory/mynexus_supervisor.md).
-	go func() { _ = h.worker.Shutdown() }()
+	if h.worker != nil {
+		go func() { _ = h.worker.Shutdown() }()
+	}
 }
 
 func (h *SystemHandler) TestProvider(c *gin.Context) {
@@ -157,11 +222,33 @@ func (h *SystemHandler) TestProvider(c *gin.Context) {
 		return
 	}
 
-	url := strings.TrimRight(body.BaseURL, "/")
-	hc := &http.Client{Timeout: 15 * time.Second}
+	parsedURL, err := security.ValidateHTTPURL(body.BaseURL, true)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "invalid base_url: " + err.Error()})
+		return
+	}
+
+	apiKey := body.APIKey
+	if apiKey == SecretMask {
+		if onDisk, err := config.LoadFromFile(); err == nil {
+			switch {
+			case body.Provider == "embedding" && body.Kind == "openai":
+				apiKey = onDisk.Embedding.OpenAI.APIKey
+			case body.Provider == "embedding" && body.Kind == "ollama":
+				apiKey = onDisk.Embedding.Ollama.APIKey
+			case body.Provider == "llm" && body.Kind == "openai":
+				apiKey = onDisk.LLM.OpenAI.APIKey
+			case body.Provider == "llm" && body.Kind == "ollama":
+				apiKey = onDisk.LLM.Ollama.APIKey
+			}
+		}
+	}
+
+	urlStr := strings.TrimRight(parsedURL.String(), "/")
+	hc := security.NewSafeHTTPClient(15*time.Second, true)
 	var req *http.Request
 	if body.Kind == "ollama" {
-		req, _ = http.NewRequest(http.MethodGet, url+"/api/tags", nil)
+		req, err = http.NewRequest(http.MethodGet, urlStr+"/api/tags", nil)
 	} else {
 		// /models listing is unreliable on many OpenAI-compatible gateways, so
 		// verify auth+model with a real minimal inference call instead.
@@ -174,9 +261,15 @@ func (h *SystemHandler) TestProvider(c *gin.Context) {
 			path = "/embeddings"
 			payload, _ = json.Marshal(map[string]any{"model": body.Model, "input": "ping"})
 		}
-		req, _ = http.NewRequest(http.MethodPost, url+path, bytes.NewReader(payload))
-		req.Header.Set("Authorization", "Bearer "+body.APIKey)
-		req.Header.Set("Content-Type", "application/json")
+		req, err = http.NewRequest(http.MethodPost, urlStr+path, bytes.NewReader(payload))
+		if err == nil {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+			req.Header.Set("Content-Type", "application/json")
+		}
+	}
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "build request: " + err.Error()})
+		return
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

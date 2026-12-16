@@ -3,6 +3,7 @@ package config
 import (
 	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"gopkg.in/yaml.v3"
@@ -270,7 +271,11 @@ func Load() Config {
 		path = "./config/config.yaml"
 	}
 	if data, err := os.ReadFile(path); err == nil {
-		_ = yaml.Unmarshal(data, &cfg)
+		if err := yaml.Unmarshal(data, &cfg); err != nil {
+			log.Printf("WARN: failed to parse config %s: %v", path, err)
+		}
+	} else if !os.IsNotExist(err) {
+		log.Printf("WARN: failed to read config %s: %v", path, err)
 	}
 
 	if v := os.Getenv("MYNEXUS_SERVER_PORT"); v != "" {
@@ -354,5 +359,40 @@ func SaveToFile(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(FilePath(), data, 0o644)
+	target := FilePath()
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".config-*.yaml.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

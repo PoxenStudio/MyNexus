@@ -29,6 +29,7 @@ import (
 // one of each per entry point.
 func NewRouter(cfg config.Config, store storage.Database, workerClient *coordinator.WorkerClient, dispatcher *dispatch.Dispatcher) *gin.Engine {
 	r := gin.New()
+	_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
 	r.Use(gin.Recovery(), gin.Logger())
 	r.Use(middleware.CORS(cfg.Server.CORSOrigins))
 	r.Use(middleware.RateLimit(20, 40))
@@ -56,7 +57,7 @@ func NewRouter(cfg config.Config, store storage.Database, workerClient *coordina
 	tokens := handler.NewTokenHandler(tokenSvc, auditSvc)
 	authH := handler.NewAuthHandler(userSvc, sessions, auditSvc, cfg.Storage.UploadDir)
 	auditH := handler.NewAuditHandler(auditSvc)
-	usersH := handler.NewUserHandler(userSvc, auditSvc)
+	usersH := handler.NewUserHandler(userSvc, sessions, auditSvc)
 	llmUsage := handler.NewLLMUsageHandler(llmUsageSvc)
 	transfers := handler.NewTransferHandler(transfersSvc)
 	mybooks := handler.NewMyBooksHandler(bookSvc, taskSvc, dispatcher)
@@ -66,7 +67,7 @@ func NewRouter(cfg config.Config, store storage.Database, workerClient *coordina
 	v1 := r.Group("/api/v1")
 	{
 		// Login/logout must be reachable without an existing session/token.
-		v1.POST("/auth/login", authH.Login)
+		v1.POST("/auth/login", middleware.LoginRateLimit(), authH.Login)
 		v1.POST("/auth/logout", authH.Logout)
 	}
 
