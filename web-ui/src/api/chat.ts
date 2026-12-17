@@ -1,3 +1,5 @@
+import { apiClient } from "./client";
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
 
 export interface ChatSession {
@@ -36,30 +38,45 @@ export interface ChatMessage {
 }
 
 export async function listSessions(): Promise<ChatSession[]> {
-  const res = await fetch(`${API_BASE}/chat/sessions`, { credentials: "include" });
-  if (!res.ok) throw new Error(`list sessions failed: ${res.status}`);
-  const data = await res.json();
+  const { data } = await apiClient.get<{ items: ChatSession[] }>("/chat/sessions");
   return data.items;
 }
 
 export async function getSession(id: string): Promise<{ messages: ChatMessage[] } & ChatSession> {
-  const res = await fetch(`${API_BASE}/chat/sessions/${id}`, { credentials: "include" });
-  if (!res.ok) throw new Error(`get session failed: ${res.status}`);
-  return res.json();
+  const { data } = await apiClient.get<{ messages: ChatMessage[] } & ChatSession>(`/chat/sessions/${id}`);
+  return data;
 }
 
 export async function deleteSession(id: string): Promise<void> {
-  await fetch(`${API_BASE}/chat/sessions/${id}`, { method: "DELETE", credentials: "include" });
+  await apiClient.delete(`/chat/sessions/${id}`);
 }
 
 export async function renameSession(id: string, title: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/chat/sessions/${id}`, {
-    method: "PUT",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title }),
-  });
-  if (!res.ok) throw new Error(`rename session failed: ${res.status}`);
+  await apiClient.put(`/chat/sessions/${id}`, { title });
+}
+
+function handleSseLine(
+  rawLine: string,
+  onDelta: (text: string) => void,
+  onCitations?: (citations: Citation[]) => void,
+  onToolResult?: (toolResult: ToolResult) => void,
+) {
+  const line = rawLine.replace(/\r$/, "");
+  const data = line.startsWith("data: ") ? line.slice(6) : null;
+  if (!data || data === "[DONE]") return;
+  try {
+    const event = JSON.parse(data) as {
+      choices?: { delta?: { content?: string } }[];
+      citations?: Citation[];
+      tool_result?: ToolResult;
+    };
+    const delta = event?.choices?.[0]?.delta?.content;
+    if (delta) onDelta(delta);
+    if (event?.citations) onCitations?.(event.citations);
+    if (event?.tool_result) onToolResult?.(event.tool_result);
+  } catch {
+    // ignore malformed/partial SSE frames
+  }
 }
 
 // streamCompletion posts the message history and reads the SSE response as it
@@ -72,12 +89,14 @@ export async function streamCompletion(
   onDelta: (text: string) => void,
   onCitations?: (citations: Citation[]) => void,
   onToolResult?: (toolResult: ToolResult) => void,
+  signal?: AbortSignal,
 ): Promise<{ sessionId: string }> {
   const res = await fetch(`${API_BASE}/chat/completions`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId || "", messages, book_ids: bookIds }),
+    signal,
   });
   if (!res.ok || !res.body) {
     throw new Error(`chat completion failed: ${res.status}`);
@@ -88,26 +107,26 @@ export async function streamCompletion(
   const decoder = new TextDecoder();
   let buffer = "";
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
 
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      const data = line.startsWith("data: ") ? line.slice(6) : null;
-      if (!data || data === "[DONE]") continue;
-      try {
-        const event = JSON.parse(data);
-        const delta = event?.choices?.[0]?.delta?.content;
-        if (delta) onDelta(delta);
-        if (event?.citations) onCitations?.(event.citations);
-        if (event?.tool_result) onToolResult?.(event.tool_result);
-      } catch {
-        // ignore malformed/partial SSE frames
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        handleSseLine(line, onDelta, onCitations, onToolResult);
       }
     }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const line of buffer.split("\n")) {
+        handleSseLine(line, onDelta, onCitations, onToolResult);
+      }
+    }
+  } finally {
+    reader.releaseLock();
   }
 
   return { sessionId: returnedSessionId };

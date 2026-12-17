@@ -8,12 +8,13 @@ export const useAppConfigStore = defineStore("appConfig", {
   }),
   actions: {
     async load() {
-      try {
-        const cfg = await fetchConfig();
-        this.chatEnabled = cfg.chat_enabled;
-      } finally {
-        this.loaded = true;
-      }
+      const cfg = await fetchConfig();
+      this.chatEnabled = cfg.chat_enabled;
+      this.loaded = true;
+    },
+    reset() {
+      this.chatEnabled = true;
+      this.loaded = false;
     },
   },
 });

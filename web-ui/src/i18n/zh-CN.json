@@ -161,7 +161,8 @@
     "mybooksImportButton": "导入 {format}",
     "mybooksImporting": "导入中...",
     "mybooksImportedOk": "已提交导入，可到任务监控查看进度",
-    "mybooksImportError": "导入失败：{msg}"
+    "mybooksImportError": "导入失败：{msg}",
+    "mybooksTotal": "共 {total} 本"
   },
   "tasks": {
     "title": "任务监控",
@@ -357,9 +358,19 @@
     "emptyThread": "开始提问以创建新的会话",
     "placeholder": "输入你的问题…",
     "send": "发送",
+    "stop": "停止生成",
+    "aborted": "已停止生成",
     "error": "回答失败，请重试",
     "readingSessionTitle": "伴读《{title}》",
     "startReadingMessage": "现在我们开始读《{title}》这本书"
+  },
+  "mindmap": {
+    "defaultTitle": "思维导图",
+    "reset": "复原",
+    "expand": "放大显示",
+    "downloadSvg": "下载 SVG",
+    "closeEsc": "关闭 (Esc)",
+    "hints": "双击放大 · 拖动移动 · 滚轮缩放 · 点击节点展开/收起 · Esc 关闭"
   },
   "audit": {
     "title": "审计日志",

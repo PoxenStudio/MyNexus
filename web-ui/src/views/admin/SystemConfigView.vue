@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { getApiError } from "../../api/client";
 import {
   fetchSettings,
   saveSettings,
@@ -8,8 +9,10 @@ import {
   type SystemSettings,
 } from "../../api/system";
 import { testMyBooksConnection } from "../../api/mybooks";
+import { useAppConfigStore } from "../../stores/appConfig";
 
 const { t } = useI18n();
+const appConfig = useAppConfigStore();
 
 const settings = ref<SystemSettings | null>(null);
 const loading = ref(true);
@@ -50,9 +53,19 @@ const embeddingChanged = computed(() => {
 
 const testing = ref<"embedding" | "llm" | "mybooks" | null>(null);
 const testResult = ref<{ target: "embedding" | "llm" | "mybooks"; ok: boolean; message: string } | null>(null);
+let hydrating = false;
+
+watch(
+  settings,
+  () => {
+    if (!hydrating && saved.value) saved.value = false;
+  },
+  { deep: true },
+);
 
 async function load() {
   loading.value = true;
+  hydrating = true;
   try {
     settings.value = await fetchSettings();
     const e = settings.value.embedding;
@@ -64,6 +77,7 @@ async function load() {
       local_model_path: e.local.model_path,
     };
   } finally {
+    hydrating = false;
     loading.value = false;
   }
 }
@@ -82,8 +96,8 @@ async function runTest(target: "embedding" | "llm") {
       model: s[s.provider as "openai" | "ollama"].model,
     });
     testResult.value = { target, ok: r.ok, message: r.ok ? t("settings.testOk") : r.error || t("settings.testFail") };
-  } catch (e: any) {
-    testResult.value = { target, ok: false, message: e?.response?.data?.error || t("settings.testFail") };
+  } catch (e: unknown) {
+    testResult.value = { target, ok: false, message: getApiError(e, t("settings.testFail")) };
   } finally {
     testing.value = null;
   }
@@ -97,8 +111,8 @@ async function runMyBooksTest() {
   try {
     const r = await testMyBooksConnection(mb);
     testResult.value = { target: "mybooks", ok: r.ok, message: r.ok ? t("settings.testOk") : r.error || t("settings.testFail") };
-  } catch (e: any) {
-    testResult.value = { target: "mybooks", ok: false, message: e?.response?.data?.error || t("settings.testFail") };
+  } catch (e: unknown) {
+    testResult.value = { target: "mybooks", ok: false, message: getApiError(e, t("settings.testFail")) };
   } finally {
     testing.value = null;
   }
@@ -110,12 +124,11 @@ async function onSave() {
   saving.value = true;
   try {
     await saveSettings(settings.value);
+    appConfig.chatEnabled = settings.value.chat.enabled;
+    appConfig.loaded = true;
     saved.value = true;
-    // Worker restarts to pick up the new config (see backend handler) —
-    // core-api stays up, so the current session keeps working. No logout
-    // needed; the saved flag just shows a success chip.
-  } catch (e: any) {
-    error.value = e?.response?.data?.error || t("settings.error");
+  } catch (e: unknown) {
+    error.value = getApiError(e, t("settings.error"));
   } finally {
     saving.value = false;
   }
@@ -299,7 +312,7 @@ onMounted(load);
             <input
               v-model.number="settings.llm.openai.chapter_token_budget"
               type="number"
-              min="2000"
+              min="0"
               max="50000"
               step="1000"
             />
@@ -390,7 +403,7 @@ onMounted(load);
         </label>
         <label>
           {{ t("settings.maxSessions") }}
-          <input v-model.number="settings.chat.max_sessions" type="number" min="1" max="1000" />
+          <input v-model.number="settings.chat.max_sessions" type="number" min="0" max="1000" />
         </label>
         <p class="hint">{{ t("settings.maxSessionsHint") }}</p>
         <label>
@@ -470,13 +483,14 @@ onMounted(load);
   display: flex;
   width: 700px;
   max-width: 100%;
+  overflow-x: auto;
   padding: 2px;
   border-radius: 9px;
   background-color: color-mix(in srgb, var(--text) 10%, transparent);
 }
 .tab-label {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 1 0 0;
+  min-width: 68px;
   position: relative;
   z-index: 2;
   height: 30px;

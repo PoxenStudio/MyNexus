@@ -1,16 +1,34 @@
+<script lang="ts">
+import DOMPurify from "dompurify";
+import { marked } from "marked";
+
+marked.setOptions({ breaks: true, gfm: true });
+
+// 仅注册一次全局 DOMPurify hook，确保外链在新窗口打开且隔离 opener。
+let hookRegistered = false;
+if (!hookRegistered) {
+  hookRegistered = true;
+  DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+    if (node.tagName === "A") {
+      const href = node.getAttribute("href") || "";
+      if (/^https?:\/\//i.test(href)) {
+        node.setAttribute("target", "_blank");
+        node.setAttribute("rel", "noopener noreferrer");
+      }
+    }
+  });
+}
+</script>
+
 <script setup lang="ts">
 // Renders LLM-generated markdown (chapter/book summaries, chat replies —
 // see docs discussion on worker/src/pipelines/summary.py) as sanitized HTML.
 // The text itself is never cleaned of newlines/markdown syntax anywhere in
 // the pipeline (worker -> gRPC -> core-api -> DB), so what breaks formatting
 // is a *display* rendering it as plain text; this component is the fix.
-import DOMPurify from "dompurify";
-import { marked } from "marked";
 import { computed } from "vue";
 
 const props = defineProps<{ content: string }>();
-
-marked.setOptions({ breaks: true, gfm: true });
 
 const html = computed(() => DOMPurify.sanitize(marked.parse(props.content || "", { async: false })));
 </script>

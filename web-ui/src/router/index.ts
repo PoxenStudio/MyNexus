@@ -1,23 +1,12 @@
 import { createRouter, createWebHistory } from "vue-router";
 import AppLayout from "../components/AppLayout.vue";
-import LoginView from "../views/LoginView.vue";
-import DashboardView from "../views/admin/DashboardView.vue";
-import BooksListView from "../views/admin/BooksListView.vue";
-import BookDetailView from "../views/admin/BookDetailView.vue";
-import TasksView from "../views/admin/TasksView.vue";
-import TokensView from "../views/admin/TokensView.vue";
-import SystemConfigView from "../views/admin/SystemConfigView.vue";
-import AdminAccountView from "../views/admin/AdminAccountView.vue";
-import AuditLogView from "../views/admin/AuditLogView.vue";
-import UsersView from "../views/admin/UsersView.vue";
-import ChatView from "../views/ChatView.vue";
 import { useAuthStore } from "../stores/auth";
 import { useAppConfigStore } from "../stores/appConfig";
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: "/login", name: "login", component: LoginView, meta: { titleKey: "login.title" } },
+    { path: "/login", name: "login", component: () => import("../views/LoginView.vue"), meta: { titleKey: "login.title" } },
     {
       path: "/",
       component: AppLayout,
@@ -25,50 +14,50 @@ export const router = createRouter({
         {
           path: "",
           name: "dashboard",
-          component: DashboardView,
+          component: () => import("../views/admin/DashboardView.vue"),
           meta: { requiresAdmin: true, titleKey: "nav.dashboard" },
         },
         {
           path: "books",
           name: "books",
-          component: BooksListView,
+          component: () => import("../views/admin/BooksListView.vue"),
           meta: { requiresAdmin: true, titleKey: "nav.books" },
         },
         {
           path: "books/:id",
           name: "book-detail",
-          component: BookDetailView,
+          component: () => import("../views/admin/BookDetailView.vue"),
           meta: { requiresAdmin: true, titleKey: "books.detail" },
         },
         {
           path: "tasks",
           name: "tasks",
-          component: TasksView,
+          component: () => import("../views/admin/TasksView.vue"),
           meta: { requiresAdmin: true, titleKey: "nav.tasks" },
         },
         {
           path: "tokens",
           name: "tokens",
-          component: TokensView,
+          component: () => import("../views/admin/TokensView.vue"),
           meta: { requiresAdmin: true, titleKey: "nav.tokens" },
         },
         {
           path: "audit-log",
           name: "audit-log",
-          component: AuditLogView,
+          component: () => import("../views/admin/AuditLogView.vue"),
           meta: { requiresAdmin: true, titleKey: "nav.auditLog" },
         },
         { path: "settings", redirect: "/settings/system" },
         {
           path: "settings/system",
           name: "settings-system",
-          component: SystemConfigView,
+          component: () => import("../views/admin/SystemConfigView.vue"),
           meta: { requiresAdmin: true, titleKey: "settings.systemConfig" },
         },
         {
           path: "settings/users",
           name: "settings-users",
-          component: UsersView,
+          component: () => import("../views/admin/UsersView.vue"),
           meta: { requiresAdmin: true, titleKey: "settings.users" },
         },
         {
@@ -77,13 +66,13 @@ export const router = createRouter({
           // existing bookmarks/links to /settings/account keep working.
           path: "settings/account",
           name: "settings-account",
-          component: AdminAccountView,
+          component: () => import("../views/admin/AdminAccountView.vue"),
           meta: { titleKey: "settings.adminAccount" },
         },
         {
           path: "chat",
           name: "chat",
-          component: ChatView,
+          component: () => import("../views/ChatView.vue"),
           meta: { requiresChat: true, titleKey: "nav.chat" },
         },
       ],

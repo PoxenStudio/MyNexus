@@ -15,13 +15,15 @@ const password = ref("");
 const error = ref("");
 const submitting = ref(false);
 const passwordVisible = ref(false);
+const currentYear = new Date().getFullYear();
 
 async function onSubmit() {
   error.value = "";
   submitting.value = true;
   try {
     await auth.login(username.value, password.value);
-    const redirect = (route.query.redirect as string) || "/";
+    const rawRedirect = typeof route.query.redirect === "string" ? route.query.redirect : "/";
+    const redirect = rawRedirect.startsWith("/") && !rawRedirect.startsWith("//") ? rawRedirect : "/";
     router.push(redirect);
   } catch {
     error.value = t("login.error");
@@ -67,7 +69,7 @@ async function onSubmit() {
       <button type="submit" :disabled="submitting">{{ t("login.submit") }}</button>
     </form>
     <div class="brand">
-      <span style="color:grey">PoxenStudio, 2026</span>
+      <span style="color:grey">PoxenStudio, {{ currentYear }}</span>
     </div>
   </div>
 </template>

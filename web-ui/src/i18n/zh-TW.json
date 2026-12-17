@@ -161,7 +161,8 @@
     "mybooksImportButton": "導入 {format}",
     "mybooksImporting": "導入中...",
     "mybooksImportedOk": "已提交導入，可到任務監控查看進度",
-    "mybooksImportError": "導入失敗：{msg}"
+    "mybooksImportError": "導入失敗：{msg}",
+    "mybooksTotal": "共 {total} 本"
   },
   "tasks": {
     "title": "任務監控",
@@ -357,9 +358,19 @@
     "emptyThread": "開始提問以創建新的會話",
     "placeholder": "輸入你的問題…",
     "send": "發送",
+    "stop": "停止生成",
+    "aborted": "已停止生成",
     "error": "回答失敗，請重試",
     "readingSessionTitle": "伴讀《{title}》",
     "startReadingMessage": "現在我們開始伴讀《{title}》這本書"
+  },
+  "mindmap": {
+    "defaultTitle": "思維導圖",
+    "reset": "復原",
+    "expand": "放大顯示",
+    "downloadSvg": "下載 SVG",
+    "closeEsc": "關閉 (Esc)",
+    "hints": "雙擊放大 · 拖動移動 · 滾輪縮放 · 點擊節點展開/收起 · Esc 關閉"
   },
   "audit": {
     "title": "審計日誌",

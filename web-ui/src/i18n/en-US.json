@@ -161,7 +161,8 @@
     "mybooksImportButton": "Import {format}",
     "mybooksImporting": "Importing...",
     "mybooksImportedOk": "Import submitted, check Tasks for progress",
-    "mybooksImportError": "Import failed: {msg}"
+    "mybooksImportError": "Import failed: {msg}",
+    "mybooksTotal": "{total} book(s) total"
   },
   "tasks": {
     "title": "Tasks",
@@ -357,9 +358,19 @@
     "emptyThread": "Ask a question to start a new conversation",
     "placeholder": "Type your question…",
     "send": "Send",
+    "stop": "Stop",
+    "aborted": "Generation stopped",
     "error": "Failed to get a reply, please try again",
     "readingSessionTitle": "Reading Companion: {title}",
     "startReadingMessage": "Let's start reading \"{title}\" together."
+  },
+  "mindmap": {
+    "defaultTitle": "Mind Map",
+    "reset": "Reset view",
+    "expand": "Expand",
+    "downloadSvg": "Download SVG",
+    "closeEsc": "Close (Esc)",
+    "hints": "Double-click to zoom · Drag to pan · Scroll to scale · Click node to toggle · Esc to close"
   },
   "audit": {
     "title": "Audit Log",

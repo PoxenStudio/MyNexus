@@ -17,7 +17,7 @@ import {
   type TransferJob,
 } from "../../api/books";
 import { fetchBookTokenUsage, formatTokens, type BookTokenUsage } from "../../api/token";
-import { apiClient } from "../../api/client";
+import { apiClient, getApiError } from "../../api/client";
 import { listTasks, cancelTask, type Task } from "../../api/tasks";
 import AppIcon from "../../components/AppIcon.vue";
 import BarChart from "../../components/charts/BarChart.vue";
@@ -26,6 +26,7 @@ import DefinitionList from "../../components/DefinitionList.vue";
 import KeywordCloud from "../../components/KeywordCloud.vue";
 import MarkdownContent from "../../components/MarkdownContent.vue";
 import { setPageTitleSuffix } from "../../composables/pageTitle";
+import { usePolling } from "../../composables/usePolling";
 import { languageName, languageOptions } from "../../utils/languageCodes";
 
 const { t } = useI18n();
@@ -60,7 +61,8 @@ const importInput = ref<HTMLInputElement | null>(null);
 const transferJob = ref<TransferJob | null>(null);
 const transferError = ref("");
 const transferBusy = ref(false);
-let transferPollTimer: ReturnType<typeof setInterval> | null = null;
+const transferPolling = usePolling(pollTransfer, { intervalMs: 2000 });
+const taskPolling = usePolling(pollTask, { intervalMs: 2000 });
 
 // Sites outside the summary.* namespace don't map 1:1 onto a tokens.callSite
 // key by prefix stripping alone, so they're listed explicitly here.
@@ -76,7 +78,6 @@ function callSiteLabel(site: string): string {
   const key = `tokens.callSite.${base}`;
   const translated = t(key);
   if (translated === key) {
-    console.debug("[book-detail] call site without i18n label", site);
     return site;
   }
   return translated;
@@ -144,8 +145,8 @@ async function saveLanguage() {
     });
     book.value.language = updated.language;
     editingLanguage.value = false;
-  } catch (e: any) {
-    languageError.value = e?.response?.data?.error || t("books.languageSaveError");
+  } catch (e: unknown) {
+    languageError.value = getApiError(e, t("books.languageSaveError"));
   } finally {
     languageSaving.value = false;
   }
@@ -178,8 +179,8 @@ async function saveSummary() {
     const updated = await updateBookSummary(book.value.id, summaryDraft.value);
     book.value.summary = updated.summary;
     editingSummary.value = false;
-  } catch (e: any) {
-    summaryEditError.value = e?.response?.data?.error || t("books.summarySaveError");
+  } catch (e: unknown) {
+    summaryEditError.value = getApiError(e, t("books.summarySaveError"));
   } finally {
     summarySaving.value = false;
   }
@@ -191,7 +192,6 @@ const summarizeError = ref("");
 const canceling = ref(false);
 const rebuildError = ref("");
 const rebuildConfirmOpen = ref(false);
-let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 // Any non-terminal task for this book — set either by onSummarize() below or,
 // on a fresh page load / navigation back, by discovering one already running
@@ -289,22 +289,19 @@ async function onImportFileSelected(event: Event) {
     transferJob.value = await importBookData(book.value.id, file);
     startTransferPolling();
     await pollTransfer();
-  } catch (e: any) {
-    transferError.value = e?.response?.data?.error || t("books.dataImportError");
+  } catch (e: unknown) {
+    transferError.value = getApiError(e, t("books.dataImportError"));
   } finally {
     transferBusy.value = false;
   }
 }
 
 function startTransferPolling() {
-  if (transferPollTimer) return;
-  transferPollTimer = setInterval(() => void pollTransfer(), 2000);
+  transferPolling.start(false);
 }
 
 function stopTransferPolling() {
-  if (!transferPollTimer) return;
-  clearInterval(transferPollTimer);
-  transferPollTimer = null;
+  transferPolling.stop();
 }
 
 async function pollTransfer() {
@@ -326,8 +323,8 @@ async function pollTransfer() {
         transferError.value = transferJob.value.error_msg || t("books.dataImportError");
       }
     }
-  } catch (e: any) {
-    transferError.value = e?.response?.data?.error || t("books.dataImportError");
+  } catch (e: unknown) {
+    transferError.value = getApiError(e, t("books.dataImportError"));
     stopTransferPolling();
   }
 }
@@ -340,8 +337,8 @@ async function confirmDataImport() {
     transferJob.value = await confirmBookDataImport(transferJob.value.id);
     startTransferPolling();
     await pollTransfer();
-  } catch (e: any) {
-    transferError.value = e?.response?.data?.error || t("books.dataImportError");
+  } catch (e: unknown) {
+    transferError.value = getApiError(e, t("books.dataImportError"));
   } finally {
     transferBusy.value = false;
   }
@@ -354,8 +351,8 @@ async function cancelDataImport() {
   try {
     transferJob.value = await cancelBookDataImport(transferJob.value.id);
     stopTransferPolling();
-  } catch (e: any) {
-    transferError.value = e?.response?.data?.error || t("books.dataImportError");
+  } catch (e: unknown) {
+    transferError.value = getApiError(e, t("books.dataImportError"));
   } finally {
     transferBusy.value = false;
   }
@@ -365,7 +362,6 @@ async function cancelDataImport() {
 // dedicated reading session keyed off the ?book= query param.
 function startReadingSession() {
   if (!book.value || book.value.status !== "ready") return;
-  console.debug("[book-detail] start reading session", book.value.id, book.value.title);
   router.push({ name: "chat", query: { book: book.value.id } });
 }
 
@@ -378,12 +374,11 @@ function startReadingSession() {
 // what lets the rebuild-ingest → auto-summarize chain flow into the
 // summarize-progress line without a manual refresh. See pollTask() below.
 async function findActiveTask() {
-  if (!book.value || pollTimer) return;
+  if (!book.value || taskPolling.isActive()) return;
   const { items } = await listTasks({ book_id: book.value.id, size: 5 });
   const running = items.find((t) => t.status === "pending" || t.status === "processing");
   if (!running) return;
-  pollTimer = setInterval(() => pollTask(), 2000);
-  await pollTask();
+  taskPolling.start(true);
 }
 
 async function onSummarize(mode: "restart" | "continue") {
@@ -392,11 +387,10 @@ async function onSummarize(mode: "restart" | "continue") {
   summarizing.value = true;
   try {
     await summarizeBook(book.value.id, mode);
-    if (!pollTimer) pollTimer = setInterval(() => pollTask(), 2000);
-    await pollTask();
-  } catch (e: any) {
+    taskPolling.start(true);
+  } catch (e: unknown) {
     summarizing.value = false;
-    summarizeError.value = e?.response?.data?.error || t("books.summarizeError");
+    summarizeError.value = getApiError(e, t("books.summarizeError"));
   }
 }
 
@@ -411,8 +405,8 @@ async function onCancelSummarize() {
   summarizeError.value = "";
   try {
     await cancelTask(summarizeTask.value.id);
-  } catch (e: any) {
-    summarizeError.value = e?.response?.data?.error || t("books.summarizeError");
+  } catch (e: unknown) {
+    summarizeError.value = getApiError(e, t("books.summarizeError"));
   } finally {
     canceling.value = false;
   }
@@ -423,10 +417,9 @@ async function doRebuild() {
   rebuildError.value = "";
   try {
     await rebuildBook(book.value.id);
-    pollTimer = setInterval(() => pollTask(), 2000);
-    await pollTask();
-  } catch (e: any) {
-    rebuildError.value = e?.response?.data?.error || t("books.rebuildError");
+    taskPolling.start(true);
+  } catch (e: unknown) {
+    rebuildError.value = getApiError(e, t("books.rebuildError"));
   }
 }
 
@@ -474,11 +467,22 @@ async function pollTask() {
 }
 
 function stopPolling() {
-  if (pollTimer) {
-    clearInterval(pollTimer);
-    pollTimer = null;
-  }
+  taskPolling.stop();
 }
+
+watch(
+  () => route.params.id,
+  (newId, oldId) => {
+    if (!newId || newId === oldId) return;
+    stopPolling();
+    stopTransferPolling();
+    tokenUsage.value = null;
+    transferJob.value = null;
+    summarizeTask.value = null;
+    activeTask.value = null;
+    void load();
+  },
+);
 
 onMounted(load);
 onUnmounted(() => {
@@ -633,7 +637,7 @@ onUnmounted(() => {
             <h3>{{ t("books.tokenBreakdown") }}</h3>
             <BarChart :data="callsiteChartData" />
           </template>
-          <p v-else class="token-empty">{{ t("books.noTokenUsage") }}</p>
+          <p v-if="tokenUsage.total_tokens === 0" class="token-empty">{{ t("books.noTokenUsage") }}</p>
         </template>
         <p v-else class="token-empty">{{ t("books.noTokenUsage") }}</p>
       </div>
@@ -741,7 +745,7 @@ onUnmounted(() => {
       <h2>{{ t("books.chapters") }}</h2>
       <ol v-if="book.chapters.length" class="chapters">
         <li v-for="ch in book.chapters" :key="ch.id">
-          <details v-if="ch.summary" class="chapter-card" open>
+          <details v-if="ch.summary" class="chapter-card">
             <summary class="chapter-title">
               <span class="chapter-dot" aria-hidden="true"></span>
               <span class="chapter-title-text">{{ ch.title }}</span>

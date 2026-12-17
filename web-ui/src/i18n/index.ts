@@ -26,9 +26,14 @@ function detectLocale(): Locale {
   return "zh-CN";
 }
 
+const initialLocale = detectLocale();
+if (typeof document !== "undefined") {
+  document.documentElement.lang = initialLocale;
+}
+
 export const i18n = createI18n({
   legacy: false,
-  locale: detectLocale(),
+  locale: initialLocale,
   fallbackLocale: "zh-CN",
   messages: {
     "zh-CN": zhCN,
@@ -40,4 +45,7 @@ export const i18n = createI18n({
 export function setLocale(locale: Locale) {
   i18n.global.locale.value = locale;
   localStorage.setItem("mynexus_locale", locale);
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = locale;
+  }
 }
