@@ -1,7 +1,12 @@
-ARG BASE_IMAGE=docker.1ms.run/poxenstudio/mynexus_base:latest
+ARG BASE_IMAGE=poxenstudio/mynexus_base:latest
+ARG GO_IMAGE=golang:1.25-alpine
+ARG NODE_IMAGE=node:22-alpine
+ARG GOPROXY=https://proxy.golang.org,direct
+ARG NPM_REGISTRY=https://registry.npmjs.org
 
-FROM docker.1ms.run/golang:1.25-alpine AS core-build
-ENV GOPROXY=https://goproxy.cn,direct
+FROM ${GO_IMAGE} AS core-build
+ARG GOPROXY
+ENV GOPROXY=${GOPROXY}
 WORKDIR /src/core-api
 COPY core-api/go.mod core-api/go.sum ./
 RUN go mod download
@@ -9,10 +14,11 @@ COPY core-api/cmd ./cmd
 COPY core-api/internal ./internal
 
 RUN CGO_ENABLED=0 go build -o /out/mynexus-api ./cmd/mynexus-api
-FROM docker.1ms.run/node:20-alpine AS web-build
+FROM ${NODE_IMAGE} AS web-build
+ARG NPM_REGISTRY
 WORKDIR /src/web-ui
 COPY web-ui/package.json web-ui/package-lock.json ./
-RUN npm config set registry https://registry.npmmirror.com && \
+RUN npm config set registry ${NPM_REGISTRY} && \
     npm ci
 COPY web-ui/ ./
 RUN npm run build
@@ -59,4 +65,6 @@ RUN groupadd --gid 1000 nexus \
 USER root
 
 EXPOSE 80 443
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)" || exit 1
 ENTRYPOINT ["/usr/local/bin/mynexus-entrypoint"]
