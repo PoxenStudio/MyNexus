@@ -2,6 +2,8 @@
 
 一个私有化的书籍知识库化系统，目标是将您的电子书内容转化为可检索、可问答、可扩展的知识资产。
 
+项目属于MyBooks生态：[MyBooks](https://github.com/poxenstudio/mybooks)（书库管理与书籍推送）、[MyReader](https://github.com/poxenstudio/MyReader)（阅读端，支持划词问答与思维导图）。
+
 ## 功能介绍
 
 MyNexus 是一个私有部署的书籍知识库系统。把 EPUB、文本型 PDF 或 TXT 电子书上传进来，系统会自动完成解析、清洗、分块和向量化，并生成章节摘要、全书摘要与关键词，形成一套能检索、能追问的书库。
@@ -40,13 +42,11 @@ MyNexus 是一个私有部署的书籍知识库系统。把 EPUB、文本型 PDF
 
 ![Chapters](docs/book_detail.jpg)
 
-* 会话中的问答记录
+* 会话
 
-![Chat](docs/chat_view_1.jpg)
+![Chat](docs/chat_view.jpg)
 
-![Chat](docs/chat_view_2.jpg)
-
-* 支持思维导图输出
+* 接入MyReader阅读器后，同样可以支持思维导图输出
 
 ![Chat](docs/mindmap.webp)
 
