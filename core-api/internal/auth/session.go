@@ -48,7 +48,15 @@ func (m *SessionManager) Create(userID, username, role string) (string, error) {
 	id := hex.EncodeToString(buf)
 
 	m.mu.Lock()
-	m.sessions[id] = session{userID: userID, username: username, role: role, expiresAt: time.Now().Add(SessionTTL)}
+	now := time.Now()
+	if len(m.sessions) > 256 {
+		for k, v := range m.sessions {
+			if now.After(v.expiresAt) {
+				delete(m.sessions, k)
+			}
+		}
+	}
+	m.sessions[id] = session{userID: userID, username: username, role: role, expiresAt: now.Add(SessionTTL)}
 	m.mu.Unlock()
 	return id, nil
 }
@@ -74,5 +82,20 @@ func (m *SessionManager) Validate(id string) (userID, username, role string, ok 
 func (m *SessionManager) Delete(id string) {
 	m.mu.Lock()
 	delete(m.sessions, id)
+	m.mu.Unlock()
+}
+
+// DeleteByUser revokes all active sessions owned by userID (used on role
+// changes, account deactivation, and password resets/changes).
+func (m *SessionManager) DeleteByUser(userID string) {
+	if userID == "" {
+		return
+	}
+	m.mu.Lock()
+	for id, s := range m.sessions {
+		if s.userID == userID {
+			delete(m.sessions, id)
+		}
+	}
 	m.mu.Unlock()
 }

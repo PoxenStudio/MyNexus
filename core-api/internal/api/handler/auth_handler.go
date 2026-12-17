@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -55,12 +56,19 @@ func (h *AuthHandler) Login(c *gin.Context) {
 }
 
 func (h *AuthHandler) Logout(c *gin.Context) {
+	actorName := ""
+	if actor, ok := c.Get("actor"); ok {
+		actorName = actor.(string)
+	}
 	if id, err := c.Cookie(auth.SessionCookieName); err == nil {
+		if _, username, _, ok := h.sessions.Validate(id); ok && actorName == "" {
+			actorName = username
+		}
 		h.sessions.Delete(id)
 	}
 	clearSessionCookie(c)
-	if actor, ok := c.Get("actor"); ok {
-		_ = h.audit.Log(actor.(string), "auth.logout", "user", "", "")
+	if actorName != "" {
+		_ = h.audit.Log(actorName, "auth.logout", "user", "", "")
 	}
 	c.Status(http.StatusNoContent)
 }
@@ -101,12 +109,13 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "old_password and new_password are required"})
 		return
 	}
-	if len(req.NewPassword) < 4 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "new password must be at least 4 characters"})
+	if err := auth.ValidatePassword(req.NewPassword); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	err := h.users.ChangePassword(userID.(string), req.OldPassword, req.NewPassword)
+	uid := userID.(string)
+	err := h.users.ChangePassword(uid, req.OldPassword, req.NewPassword)
 	if errors.Is(err, service.ErrInvalidCredentials) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "old password is incorrect"})
 		return
@@ -115,8 +124,15 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	// Revoke existing sessions and issue a fresh session for the caller.
+	h.sessions.DeleteByUser(uid)
+	if u, uErr := h.users.GetByID(uid); uErr == nil && u != nil {
+		if sid, sErr := h.sessions.Create(u.ID, u.Username, u.Role); sErr == nil {
+			setSessionCookie(c, sid)
+		}
+	}
 	if actor, ok := c.Get("actor"); ok {
-		_ = h.audit.Log(actor.(string), "auth.change_password", "user", userID.(string), "")
+		_ = h.audit.Log(actor.(string), "auth.change_password", "user", uid, "")
 	}
 	c.Status(http.StatusNoContent)
 }
@@ -138,9 +154,10 @@ func (h *AuthHandler) UploadAvatar(c *gin.Context) {
 		return
 	}
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAvatarSize+(64<<10))
 	fileHeader, err := c.FormFile("file")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "file is required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "file is required or exceeds max size"})
 		return
 	}
 	if fileHeader.Size > maxAvatarSize {
@@ -150,6 +167,20 @@ func (h *AuthHandler) UploadAvatar(c *gin.Context) {
 	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
 	if !avatarExts[ext] {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported image format: " + ext})
+		return
+	}
+
+	f, err := fileHeader.Open()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unable to read uploaded file"})
+		return
+	}
+	sniffBuf := make([]byte, 512)
+	n, _ := io.ReadFull(f, sniffBuf)
+	_ = f.Close()
+	detected := http.DetectContentType(sniffBuf[:n])
+	if !allowedAvatarMIMEs[detected] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid image content type: " + detected})
 		return
 	}
 
@@ -187,6 +218,13 @@ func removeExistingAvatar(dir, userID string) {
 // ServeAvatar streams a user's avatar image. Any authenticated caller can
 // view any other user's avatar (id isn't a secret) — access control here is
 // just "must be logged in".
+var allowedAvatarMIMEs = map[string]bool{
+	"image/png":  true,
+	"image/jpeg": true,
+	"image/webp": true,
+	"image/gif":  true,
+}
+
 func (h *AuthHandler) ServeAvatar(c *gin.Context) {
 	id := c.Param("id")
 	user, err := h.users.GetByID(id)
@@ -197,6 +235,7 @@ func (h *AuthHandler) ServeAvatar(c *gin.Context) {
 	// Cache-Control: no-store so the browser re-fetches after a re-upload
 	// instead of showing a stale cached image at the same URL.
 	c.Header("Cache-Control", "no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.File(filepath.Join(h.uploadDir, user.AvatarPath))
 }
 
@@ -213,12 +252,19 @@ func avatarPath(userID string) string {
 	return "/auth/avatar/" + userID
 }
 
+func isSecureRequest(c *gin.Context) bool {
+	if c.Request.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+}
+
 func setSessionCookie(c *gin.Context, sessionID string) {
 	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(auth.SessionCookieName, sessionID, int(auth.SessionTTL.Seconds()), "/", "", false, true)
+	c.SetCookie(auth.SessionCookieName, sessionID, int(auth.SessionTTL.Seconds()), "/", "", isSecureRequest(c), true)
 }
 
 func clearSessionCookie(c *gin.Context) {
 	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(auth.SessionCookieName, "", -1, "/", "", false, true)
+	c.SetCookie(auth.SessionCookieName, "", -1, "/", "", isSecureRequest(c), true)
 }

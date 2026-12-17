@@ -21,13 +21,34 @@ type bucket struct {
 func RateLimit(ratePerSecond float64, burst int) gin.HandlerFunc {
 	var mu sync.Mutex
 	buckets := map[string]*bucket{}
+	lastSweep := time.Now()
+	const staleAfter = 10 * time.Minute
+	const maxBuckets = 10000
 
 	return func(c *gin.Context) {
 		key := c.ClientIP()
 
 		mu.Lock()
-		b, ok := buckets[key]
 		now := time.Now()
+		if now.Sub(lastSweep) > 2*time.Minute || len(buckets) > maxBuckets {
+			for k, item := range buckets {
+				if now.Sub(item.lastFill) > staleAfter {
+					delete(buckets, k)
+				}
+			}
+			// Hard cap if flooded with distinct IPs inside the stale window.
+			if len(buckets) > maxBuckets {
+				for k := range buckets {
+					delete(buckets, k)
+					if len(buckets) <= maxBuckets/2 {
+						break
+					}
+				}
+			}
+			lastSweep = now
+		}
+
+		b, ok := buckets[key]
 		if !ok {
 			b = &bucket{tokens: float64(burst), lastFill: now}
 			buckets[key] = b
@@ -52,4 +73,10 @@ func RateLimit(ratePerSecond float64, burst int) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// LoginRateLimit applies a stricter per-IP limit to credential-verification
+// endpoints to mitigate brute-force password guessing.
+func LoginRateLimit() gin.HandlerFunc {
+	return RateLimit(5.0/60.0, 10)
 }

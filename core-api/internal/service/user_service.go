@@ -20,6 +20,11 @@ var ErrUsernameTaken = errors.New("username already exists")
 var ErrLastAdmin = errors.New("cannot demote or disable the last remaining admin")
 var ErrUserNotFound = errors.New("user not found")
 
+var dummyPasswordHash = func() string {
+	h, _ := auth.HashPassword("mynexus-timing-guard-placeholder")
+	return h
+}()
+
 type UserService struct {
 	db *sql.DB
 }
@@ -65,12 +70,14 @@ func (s *UserService) Authenticate(username, password string) (id, role string, 
 	err = s.db.QueryRow(`SELECT id, password_hash, role, status FROM users WHERE username = ?`, username).
 		Scan(&id, &hash, &role, &status)
 	if err == sql.ErrNoRows {
+		_ = auth.CheckPassword(dummyPasswordHash, password)
 		return "", "", ErrInvalidCredentials
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("lookup user: %w", err)
 	}
 	if status != models.StatusActive {
+		_ = auth.CheckPassword(dummyPasswordHash, password)
 		return "", "", ErrInvalidCredentials
 	}
 	if !auth.CheckPassword(hash, password) {
@@ -86,12 +93,12 @@ func (s *UserService) Authenticate(username, password string) (id, role string, 
 
 func (s *UserService) GetByID(id string) (*models.User, error) {
 	return s.scanOne(`SELECT id, username, nickname, password_hash, role, status,
-		avatar_path, COALESCE(last_login_at, ''), created_at, updated_at FROM users WHERE id = ?`, id)
+		avatar_path, last_login_at, created_at, updated_at FROM users WHERE id = ?`, id)
 }
 
 func (s *UserService) List() ([]models.User, error) {
 	rows, err := s.db.Query(`SELECT id, username, nickname, password_hash, role, status,
-		avatar_path, COALESCE(last_login_at, ''), created_at, updated_at FROM users ORDER BY created_at ASC`)
+		avatar_path, last_login_at, created_at, updated_at FROM users ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
@@ -100,10 +107,12 @@ func (s *UserService) List() ([]models.User, error) {
 	var out []models.User
 	for rows.Next() {
 		var u models.User
+		var lastLogin sql.NullString
 		if err := rows.Scan(&u.ID, &u.Username, &u.Nickname, &u.PasswordHash, &u.Role, &u.Status,
-			&u.AvatarPath, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt); err != nil {
+			&u.AvatarPath, &lastLogin, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan user: %w", err)
 		}
+		u.LastLoginAt = lastLogin.String
 		out = append(out, u)
 	}
 	return out, rows.Err()
@@ -258,13 +267,15 @@ func (s *UserService) ChangePassword(userID, oldPassword, newPassword string) er
 
 func (s *UserService) scanOne(query string, args ...any) (*models.User, error) {
 	var u models.User
+	var lastLogin sql.NullString
 	err := s.db.QueryRow(query, args...).Scan(&u.ID, &u.Username, &u.Nickname, &u.PasswordHash, &u.Role, &u.Status,
-		&u.AvatarPath, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt)
+		&u.AvatarPath, &lastLogin, &u.CreatedAt, &u.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)
 	}
+	u.LastLoginAt = lastLogin.String
 	return &u, nil
 }
