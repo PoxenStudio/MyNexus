@@ -90,6 +90,10 @@ func (h *TaskHandler) Retry(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "task not found"})
 		return
 	}
+	if task.Status == models.TaskStatusPending || task.Status == models.TaskStatusProcessing {
+		c.JSON(http.StatusConflict, gin.H{"error": "task is already pending or processing"})
+		return
+	}
 	book, err := h.books.GetBook(task.BookID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "book not found"})
@@ -118,11 +122,13 @@ func (h *TaskHandler) Retry(c *gin.Context) {
 		// before the failure are kept, only the missing ones are redone.
 		if err := h.worker.TriggerSummarize(coordinator.SummarizeRequest{
 			TaskID: id, BookID: book.ID, Chapters: reqChapters, ForceRestart: false,
+			Language: book.Language,
 		}); err != nil {
 			_ = h.tasks.Fail(id, err.Error())
 			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 			return
 		}
+		_ = h.tasks.MarkDispatched(id)
 	} else {
 		// Queued, not necessarily dispatched yet — same as a freshly
 		// created ingest task (see BookHandler.Import/rebuildOne):
@@ -136,7 +142,11 @@ func (h *TaskHandler) Retry(c *gin.Context) {
 	if actor, ok := c.Get("actor"); ok {
 		_ = h.audit.Log(actor.(string), "task.retry", "task", id, "book_id="+book.ID)
 	}
-	c.JSON(http.StatusAccepted, dto.NewTaskResponse(*task, book.Title))
+	updated, err := h.tasks.GetTask(id)
+	if err != nil {
+		updated = task
+	}
+	c.JSON(http.StatusAccepted, dto.NewTaskResponse(*updated, book.Title))
 }
 
 // Cancel asks Worker to interrupt a running task (both ingest and summarize
@@ -177,7 +187,7 @@ func (h *TaskHandler) Cancel(c *gin.Context) {
 		c.JSON(http.StatusAccepted, dto.NewTaskResponse(*updated, h.bookTitle(task.BookID)))
 	}
 
-	if task.DispatchedAt == "" {
+	if task.DispatchedAt == "" && task.Type != models.TaskTypeSummarize {
 		markCanceled()
 		return
 	}

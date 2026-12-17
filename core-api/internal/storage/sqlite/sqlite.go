@@ -37,7 +37,7 @@ func Open(path string) (*Store, error) {
 	// foreign_keys(1) enforces ON DELETE CASCADE constraints declared in
 	// migrations (chapters, chunks, tasks, transfer_jobs) — SQLite disables
 	// foreign key enforcement per connection by default.
-	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -47,10 +47,12 @@ func Open(path string) (*Store, error) {
 	// letting them race and hit SQLITE_BUSY.
 	db.SetMaxOpenConns(1)
 	if err := db.Ping(); err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
 
 	if err := storage.RunMigrations(db, migrationFiles, "migrations"); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 	return &Store{db: db}, nil

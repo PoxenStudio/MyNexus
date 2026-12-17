@@ -7,17 +7,21 @@ package grpcserver
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"mynexus/core-api/internal/api/dto"
@@ -58,6 +62,9 @@ type CoreAPIServer struct {
 	dispatcher *dispatch.Dispatcher
 	cfg        config.Config
 	llmUsage   *service.LLMUsageService
+
+	mu         sync.Mutex
+	grpcServer *grpc.Server
 }
 
 func New(cfg config.Config, books *service.BookService, tasks *service.TaskService, worker *coordinator.WorkerClient, dispatcher *dispatch.Dispatcher, llmUsage *service.LLMUsageService) *CoreAPIServer {
@@ -89,15 +96,48 @@ func (s *CoreAPIServer) Listen() (net.Listener, error) {
 // Serve runs the accept loop against a listener obtained from Listen —
 // blocking, meant to be run in its own goroutine from main().
 func (s *CoreAPIServer) Serve(lis net.Listener) error {
-	grpcServer := grpc.NewServer(
+	opts := []grpc.ServerOption{
 		grpc.KeepaliveEnforcementPolicy(coreAPIKeepaliveEnforcement),
 		grpc.KeepaliveParams(coreAPIKeepaliveServer),
 		// ReportComplete sends chapter and chunk text together; the default
 		// 4 MiB receive limit is too small for ordinary books.
 		grpc.MaxRecvMsgSize(256<<20),
-	)
+		grpc.MaxSendMsgSize(64<<20),
+	}
+	if secret := strings.TrimSpace(os.Getenv("MYNEXUS_GRPC_SECRET")); secret != "" {
+		opts = append(opts, grpc.UnaryInterceptor(grpcSecretInterceptor(secret)))
+	}
+	grpcServer := grpc.NewServer(opts...)
+	s.mu.Lock()
+	s.grpcServer = grpcServer
+	s.mu.Unlock()
 	mynexuspb.RegisterCoreApiServiceServer(grpcServer, s)
 	return grpcServer.Serve(lis)
+}
+
+// GracefulStop stops the underlying gRPC server cleanly during shutdown.
+func (s *CoreAPIServer) GracefulStop() {
+	s.mu.Lock()
+	srv := s.grpcServer
+	s.mu.Unlock()
+	if srv != nil {
+		srv.GracefulStop()
+	}
+}
+
+func grpcSecretInterceptor(secret string) grpc.UnaryServerInterceptor {
+	expected := "Bearer " + secret
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		md, ok := metadata.FromIncomingContext(ctx)
+		if !ok {
+			return nil, status.Error(codes.Unauthenticated, "missing grpc metadata")
+		}
+		vals := md.Get("authorization")
+		if len(vals) == 0 || subtle.ConstantTimeCompare([]byte(vals[0]), []byte(expected)) != 1 {
+			return nil, status.Error(codes.Unauthenticated, "invalid grpc secret")
+		}
+		return handler(ctx, req)
+	}
 }
 
 func (s *CoreAPIServer) ReportProgress(ctx context.Context, req *mynexuspb.ProgressRequest) (*mynexuspb.Ack, error) {
@@ -179,46 +219,32 @@ func (s *CoreAPIServer) ReportComplete(ctx context.Context, req *mynexuspb.Compl
 	if err := s.books.ApplyParsedMetadata(task.BookID, book.GetTitle(), book.GetAuthor(), book.GetLanguage()); err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
-	// Ingest/vectorize done but chapter summaries + whole-book summary are
-	// still pending — mark processing so the UI doesn't show the book as
-	// ready to answer Q&A yet. ReportBookSummary flips this to ready once
-	// the whole pipeline finishes.
-	if err := s.books.SetStatus(task.BookID, models.BookStatusProcessing); err != nil {
+	nextStatus := models.BookStatusProcessing
+	if len(chapters) == 0 {
+		nextStatus = models.BookStatusReady
+	}
+	if err := s.books.SetStatus(task.BookID, nextStatus); err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
 	if err := s.tasks.Complete(req.TaskId); err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
-	// This ingest task just freed a worker.max_concurrent_tasks slot —
-	// immediately try handing the next queued one to Worker instead of
-	// waiting for the next unrelated trigger/health-check tick to notice.
-	s.dispatcher.TryDispatch()
 
-	// Worker always tries to produce a cover (extracted from the EPUB, or
-	// title-generated as a fallback — see worker/src/util/cover_generator.py)
-	// regardless of whether one's already set, since it has no visibility
-	// into Core API's database (see .claude/memory/mynexus_m2_decisions.md).
-	// So the decision of whether to keep it lives here: only accept it if
-	// the book doesn't already have a cover from an explicit cover_url given
-	// at import time (BookHandler.Import) — that one wins by running first,
-	// before this ingest even started. Best-effort either way; a cover is
-	// never worth failing an otherwise-successful ingest over.
 	if len(req.Cover) > 0 {
 		if hasCover, err := s.books.HasCover(task.BookID); err == nil && !hasCover {
 			_, _ = s.books.SaveCoverBytes(task.BookID, req.Cover, req.CoverContentType)
 		}
 	}
 
-	// Auto-chain a summarize run onto every completed ingest (fresh import
-	// or Rebuild — both go through TriggerIngest/ReportComplete) so chapter
-	// + book summaries show up without the user having to separately click
-	// "总结全书" in BookDetailView.vue afterwards. Best-effort: a chapterless
-	// book (parser found nothing usable) or an unreachable Worker just skips
-	// this silently rather than failing the ingest itself, which already
-	// succeeded and shouldn't be reported as broken over this.
-	if len(chapters) > 0 {
-		s.autoSummarize(task.BookID)
-	}
+	// Dispatch next queued ingest and trigger auto-summarize asynchronously so
+	// Worker's ReportComplete RPC returns promptly without deadlocking on
+	// outbound Worker RPCs.
+	go func(bookID string, shouldSummarize bool) {
+		s.dispatcher.TryDispatch()
+		if shouldSummarize {
+			s.autoSummarize(bookID)
+		}
+	}(task.BookID, len(chapters) > 0)
 
 	return &mynexuspb.Ack{Ok: true}, nil
 }
@@ -270,7 +296,9 @@ func (s *CoreAPIServer) autoSummarize(bookID string) {
 		TaskID: task.ID, BookID: bookID, Chapters: reqChapters, ForceRestart: false, Language: book.Language,
 	}); err != nil {
 		_ = s.tasks.Fail(task.ID, err.Error())
+		return
 	}
+	_ = s.tasks.MarkDispatched(task.ID)
 }
 
 func (s *CoreAPIServer) ReportFail(ctx context.Context, req *mynexuspb.FailRequest) (*mynexuspb.Ack, error) {

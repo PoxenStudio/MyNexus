@@ -385,7 +385,14 @@ func readArchiveEntry(file *zip.File, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer reader.Close()
-	return io.ReadAll(io.LimitReader(reader, limit+1))
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("entry %q exceeds read limit (%d bytes)", file.Name, limit)
+	}
+	return data, nil
 }
 
 func hashArchiveEntry(file *zip.File) (string, error) {
@@ -395,8 +402,12 @@ func hashArchiveEntry(file *zip.File) (string, error) {
 	}
 	defer reader.Close()
 	digest := sha256.New()
-	if _, err := io.Copy(digest, io.LimitReader(reader, maxTransferArchiveSize+1)); err != nil {
+	n, err := io.Copy(digest, io.LimitReader(reader, maxTransferArchiveSize+1))
+	if err != nil {
 		return "", err
+	}
+	if n > maxTransferArchiveSize {
+		return "", fmt.Errorf("entry %q exceeds max archive size", file.Name)
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }

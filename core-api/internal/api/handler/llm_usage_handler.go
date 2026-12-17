@@ -3,6 +3,8 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -66,12 +68,13 @@ func (h *LLMUsageHandler) TokenStats(c *gin.Context) {
 	}
 
 	// Aggregate today's totals per provider for the pie chart.
-	today := gin.H{}
+	todayDate := time.Now().UTC().Format("2006-01-02")
+	today := map[string]int{}
 	for _, r := range rows {
-		if _, seen := today[r.LLMProvider]; !seen {
-			today[r.LLMProvider] = 0
+		if !strings.HasPrefix(r.Date, todayDate) {
+			continue
 		}
-		today[r.LLMProvider] = today[r.LLMProvider].(int) + r.TotalTokens
+		today[r.LLMProvider] += r.TotalTokens
 	}
 
 	c.JSON(http.StatusOK, gin.H{

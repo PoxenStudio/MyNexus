@@ -3,10 +3,14 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,7 +135,7 @@ func (s *BookService) getOrCreateMyBooksIngestTask(book *models.Book, userID str
 	}
 	row := tx.QueryRow(
 		`SELECT id, book_id, user_id, type, status, progress, error_msg, stages_log,
-			COALESCE(dispatched_at, ''), created_at, updated_at
+			dispatched_at, created_at, updated_at
 		 FROM tasks WHERE book_id = ? AND type = ?
 		 ORDER BY created_at DESC, id DESC LIMIT 1`,
 		book.ID, models.TaskTypeIngest,
@@ -353,8 +357,9 @@ func (s *BookService) ListBooks(page, size int, status, q string) ([]models.Book
 		args = append(args, status)
 	}
 	if q != "" {
-		where += " AND (title LIKE ? OR author LIKE ?)"
-		like := "%" + q + "%"
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
+		where += ` AND (LOWER(title) LIKE LOWER(?) ESCAPE '\' OR LOWER(author) LIKE LOWER(?) ESCAPE '\')`
+		like := "%" + escaped + "%"
 		args = append(args, like, like)
 	}
 
@@ -484,7 +489,100 @@ func (s *BookService) SaveCoverBytes(bookID string, data []byte, contentType str
 // book's page — the whole point is to have a local copy that outlives that.
 // Returns an error for the caller to log and swallow, not something that
 // should fail the import itself (see BookHandler.Import).
+func isAllowedCoverAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() || addr.IsMulticast() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsLoopback() {
+		return false
+	}
+	if addr.Is4() {
+		b := addr.As4()
+		if b[0] == 0 || (b[0] == 169 && b[1] == 254) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateCoverURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, fmt.Errorf("invalid cover URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, errors.New("cover URL scheme must be http or https")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return nil, errors.New("cover URL host is required")
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil, errors.New("cover URL host is blocked")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && !isAllowedCoverAddr(addr) {
+		return nil, errors.New("cover URL IP is blocked")
+	}
+	return u, nil
+}
+
+func newSafeCoverClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if ip, err := netip.ParseAddr(host); err == nil {
+				if !isAllowedCoverAddr(ip) {
+					return nil, errors.New("cover URL IP is blocked")
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+			}
+			if strings.EqualFold(host, "localhost") {
+				return nil, errors.New("cover URL host is blocked")
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ipAddr := range ips {
+				parsed, ok := netip.AddrFromSlice(ipAddr.IP)
+				if !ok || !isAllowedCoverAddr(parsed) {
+					return nil, errors.New("cover URL resolved IP is blocked")
+				}
+			}
+			for _, ipAddr := range ips {
+				parsed, _ := netip.AddrFromSlice(ipAddr.IP)
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(parsed.Unmap().String(), port))
+				if err == nil {
+					return conn, nil
+				}
+			}
+			return nil, errors.New("failed to connect to cover host")
+		},
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			_, err := validateCoverURL(req.URL.String())
+			return err
+		},
+	}
+}
+
 func (s *BookService) DownloadCover(bookID, coverURL string) (string, error) {
+	if _, err := validateCoverURL(coverURL); err != nil {
+		return "", err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -492,7 +590,8 @@ func (s *BookService) DownloadCover(bookID, coverURL string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("build cover request: %w", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := newSafeCoverClient(15 * time.Second)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("fetch cover: %w", err)
 	}
@@ -509,13 +608,7 @@ func (s *BookService) DownloadCover(bookID, coverURL string) (string, error) {
 		return "", fmt.Errorf("cover response exceeds %d bytes", maxCoverDownloadSize)
 	}
 
-	contentType := resp.Header.Get("Content-Type")
-	if idx := strings.IndexByte(contentType, ';'); idx >= 0 {
-		contentType = contentType[:idx] // strip "; charset=..." etc.
-	}
-	if contentType == "" {
-		contentType = http.DetectContentType(data)
-	}
+	contentType := http.DetectContentType(data)
 	path, err := s.SaveCoverBytes(bookID, data, contentType)
 	if err != nil {
 		return "", err
@@ -544,14 +637,14 @@ func (s *BookService) SaveChapters(bookID string, chapters []ParsedChapter) erro
 	defer tx.Rollback()
 
 	oldRows, err := tx.Query(
-		`SELECT title, summary, keywords, definitions FROM chapters WHERE book_id = ? ORDER BY sort_order ASC`, bookID)
+		`SELECT title, summary, keywords, definitions, "references" FROM chapters WHERE book_id = ? ORDER BY sort_order ASC`, bookID)
 	if err != nil {
 		return fmt.Errorf("read old chapters: %w", err)
 	}
 	carried := map[string][]*models.Chapter{}
 	for oldRows.Next() {
 		var c models.Chapter
-		if err := oldRows.Scan(&c.Title, &c.Summary, &c.Keywords, &c.Definitions); err != nil {
+		if err := oldRows.Scan(&c.Title, &c.Summary, &c.Keywords, &c.Definitions, &c.References); err != nil {
 			oldRows.Close()
 			return fmt.Errorf("scan old chapter: %w", err)
 		}
@@ -572,8 +665,8 @@ func (s *BookService) SaveChapters(bookID string, chapters []ParsedChapter) erro
 	}
 
 	stmt, err := tx.Prepare(
-		`INSERT INTO chapters (id, book_id, title, level, sort_order, content, summary, keywords, definitions)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		`INSERT INTO chapters (id, book_id, title, level, sort_order, content, summary, keywords, definitions, "references")
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("prepare insert chapter: %w", err)
 	}
@@ -584,14 +677,14 @@ func (s *BookService) SaveChapters(bookID string, chapters []ParsedChapter) erro
 		if id == "" {
 			id = uuid.NewString()
 		}
-		summary, keywords, definitions := "", "[]", "[]"
+		summary, keywords, definitions, refs := "", "[]", "[]", "[]"
 		title := strings.TrimSpace(c.Title)
 		queue := carried[title]
 		if len(queue) > 0 {
-			summary, keywords, definitions = queue[0].Summary, queue[0].Keywords, queue[0].Definitions
+			summary, keywords, definitions, refs = queue[0].Summary, queue[0].Keywords, queue[0].Definitions, queue[0].References
 			carried[title] = queue[1:]
 		}
-		if _, err := stmt.Exec(id, bookID, c.Title, c.Level, c.SortOrder, c.Content, summary, keywords, definitions); err != nil {
+		if _, err := stmt.Exec(id, bookID, c.Title, c.Level, c.SortOrder, c.Content, summary, keywords, definitions, refs); err != nil {
 			return fmt.Errorf("insert chapter: %w", err)
 		}
 	}

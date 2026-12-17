@@ -41,6 +41,7 @@ func NewBookHandler(cfg config.Config, books *service.BookService, tasks *servic
 }
 
 func (h *BookHandler) Import(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512<<20)
 	fileHeader, err := c.FormFile("file")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "file is required"})
@@ -260,7 +261,8 @@ func (h *BookHandler) Cover(c *gin.Context) {
 	// overwritten in place — Rebuild/ReportComplete only fill an empty
 	// cover_path, they don't replace an existing one), so a long-lived
 	// browser cache is safe.
-	c.Header("Cache-Control", "public, max-age=604800")
+	c.Header("Cache-Control", "private, max-age=86400")
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.File(book.CoverPath)
 }
 
@@ -283,7 +285,11 @@ func (h *BookHandler) Update(c *gin.Context) {
 		return
 	}
 
-	book, _ := h.books.GetBook(id)
+	book, err := h.books.GetBook(id)
+	if err != nil || book == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "book not found"})
+		return
+	}
 	c.JSON(http.StatusOK, dto.NewBookResponse(*book, h.cfg.Keyword.MaxKeywords))
 }
 
@@ -319,7 +325,11 @@ func (h *BookHandler) UpdateSummary(c *gin.Context) {
 		log.Printf("book %s: failed to reembed summary: %v", id, err)
 	}
 
-	book, _ := h.books.GetBook(id)
+	book, err := h.books.GetBook(id)
+	if err != nil || book == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "book not found"})
+		return
+	}
 	c.JSON(http.StatusOK, dto.NewBookResponse(*book, h.cfg.Keyword.MaxKeywords))
 }
 
@@ -479,6 +489,7 @@ func (h *BookHandler) summarizeOne(bookID string, forceRestart bool) (taskID str
 		_ = h.tasks.Fail(task.ID, err.Error())
 		return "", err
 	}
+	_ = h.tasks.MarkDispatched(task.ID)
 	return task.ID, nil
 }
 

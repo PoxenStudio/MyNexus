@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -37,14 +38,8 @@ func NewChatHandler(chats *service.ChatService, worker *coordinator.WorkerClient
 	}
 }
 
-// citationsEnabled re-reads config.yaml each call so the system settings
-// toggle applies to the next message without restarting Core API.
 func (h *ChatHandler) citationsEnabled() bool {
-	cfg, err := config.LoadFromFile()
-	if err != nil {
-		return h.cfg.Chat.ReturnCitations
-	}
-	return cfg.Chat.ReturnCitations
+	return h.cfg.Chat.ReturnCitations
 }
 
 // sseEvent is the same wire shape the browser has always received (see
@@ -137,7 +132,7 @@ func (h *ChatHandler) Completions(c *gin.Context) {
 		sessionID, h.slidingWindowSize, len(messages), len(older),
 		prompt.MemoryMessageCount, prompt.MemorySummary != "", injected)
 
-	stream, err := h.worker.Chat(coordinator.ChatRequest{
+	stream, err := h.worker.Chat(c.Request.Context(), coordinator.ChatRequest{
 		Messages: messages, BookIDs: req.BookIDs, TopK: 10,
 		MemorySummary: prompt.MemorySummary, MemoryMessageCount: prompt.MemoryMessageCount,
 		OlderMessages: older,
@@ -158,6 +153,7 @@ func (h *ChatHandler) Completions(c *gin.Context) {
 	citationsJSON := "[]"
 	returnCitations := h.citationsEnabled()
 	toolResults := make([]dto.ToolResultResponse, 0)
+	var streamErr error
 
 	for {
 		event, err := stream.Recv()
@@ -165,7 +161,8 @@ func (h *ChatHandler) Completions(c *gin.Context) {
 			break
 		}
 		if err != nil {
-			break // Worker died/disconnected mid-stream — end the SSE stream gracefully.
+			streamErr = err
+			break
 		}
 
 		var frame sseEvent
@@ -214,10 +211,21 @@ func (h *ChatHandler) Completions(c *gin.Context) {
 		}
 
 		payload, _ := json.Marshal(frame)
-		fmt.Fprintf(c.Writer, "data: %s\n\n", payload)
+		if _, writeErr := fmt.Fprintf(c.Writer, "data: %s\n\n", payload); writeErr != nil {
+			streamErr = writeErr
+			break
+		}
 		c.Writer.Flush()
 	}
-	fmt.Fprint(c.Writer, "data: [DONE]\n\n")
+	if streamErr != nil {
+		if !errors.Is(streamErr, context.Canceled) && c.Request.Context().Err() == nil {
+			errPayload, _ := json.Marshal(map[string]string{"error": "stream interrupted"})
+			_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", errPayload)
+			c.Writer.Flush()
+		}
+		return
+	}
+	_, _ = fmt.Fprint(c.Writer, "data: [DONE]\n\n")
 	c.Writer.Flush()
 
 	finalAnswer, finalCitations := finalizeCitations(answer.String(), streamCitations)
@@ -357,14 +365,18 @@ func (h *ChatHandler) DeleteSession(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-var citedIndexRE = regexp.MustCompile(`\[(\d+)\]`)
-var trailingCiteLineRE = regexp.MustCompile("(?m)^[\\s\u3000]*\\[\\d+\\](?:\\s*\\[\\d+\\])*\\s*$")
+var (
+	citedIndexRE       = regexp.MustCompile(`\[(\d+)\]`)
+	trailingCiteLineRE = regexp.MustCompile("(?m)^[\\s\u3000]*\\[\\d+\\](?:\\s*\\[\\d+\\])*\\s*$")
+	blankSpaceLineRE   = regexp.MustCompile("(?m)^[ \\t\u3000]+$")
+	multiNewlineRE     = regexp.MustCompile(`\n{3,}`)
+)
 
 func stripCitationMarkers(answer string) string {
 	answer = trailingCiteLineRE.ReplaceAllString(answer, "")
 	answer = citedIndexRE.ReplaceAllString(answer, "")
-	answer = regexp.MustCompile("(?m)^[ \\t\u3000]+$").ReplaceAllString(answer, "")
-	answer = regexp.MustCompile(`\n{3,}`).ReplaceAllString(answer, "\n\n")
+	answer = blankSpaceLineRE.ReplaceAllString(answer, "")
+	answer = multiNewlineRE.ReplaceAllString(answer, "\n\n")
 	return strings.TrimRight(answer, "\n \u3000")
 }
 
@@ -400,7 +412,7 @@ func finalizeCitations(answer string, citations []dto.CitationResponse) (string,
 		return s
 	})
 	answer = trailingCiteLineRE.ReplaceAllString(answer, "")
-	answer = regexp.MustCompile(`\n{3,}`).ReplaceAllString(answer, "\n\n")
+	answer = multiNewlineRE.ReplaceAllString(answer, "\n\n")
 	answer = strings.TrimRight(answer, "\n \u3000")
 
 	usedPositions := make(map[int]bool, len(order))

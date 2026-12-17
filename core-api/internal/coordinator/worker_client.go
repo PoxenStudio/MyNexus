@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -13,10 +14,13 @@ import (
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"mynexus/core-api/internal/grpcapi/mynexuspb"
 )
+
+const maxWorkerGRPCMsgBytes = 64 << 20
 
 // wrapWorkerError turns a low-level gRPC transport error into a short,
 // user-facing message. The original error (code, connection-refused detail,
@@ -30,8 +34,10 @@ func wrapWorkerError(err error) error {
 	}
 	if s, ok := status.FromError(err); ok {
 		switch s.Code() {
-		case codes.Unavailable, codes.ResourceExhausted:
+		case codes.Unavailable:
 			return fmt.Errorf("Worker 服务不可用，请确认 worker 进程已启动")
+		case codes.ResourceExhausted:
+			return fmt.Errorf("Worker 请求或响应消息过大")
 		case codes.DeadlineExceeded:
 			return fmt.Errorf("Worker 响应超时，请稍后重试")
 		}
@@ -68,15 +74,31 @@ type WorkerClient struct {
 // main.go's watchWorkerHealth to fail any task stuck pending/processing
 // against an unreachable Worker (see task_service.go's ReconcileOrphaned).
 func NewWorkerClient(target string) *WorkerClient {
-	conn, err := grpc.NewClient(
-		target,
+	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(
+			grpc.MaxCallRecvMsgSize(maxWorkerGRPCMsgBytes),
+			grpc.MaxCallSendMsgSize(maxWorkerGRPCMsgBytes),
+		),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
 			Time:                10 * time.Second,
 			Timeout:             5 * time.Second,
 			PermitWithoutStream: true,
 		}),
-	)
+	}
+	if secret := strings.TrimSpace(os.Getenv("MYNEXUS_GRPC_SECRET")); secret != "" {
+		opts = append(opts,
+			grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, callOpts ...grpc.CallOption) error {
+				ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+secret)
+				return invoker(ctx, method, req, reply, cc, callOpts...)
+			}),
+			grpc.WithStreamInterceptor(func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, callOpts ...grpc.CallOption) (grpc.ClientStream, error) {
+				ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+secret)
+				return streamer(ctx, desc, cc, method, callOpts...)
+			}),
+		)
+	}
+	conn, err := grpc.NewClient(target, opts...)
 	if err != nil {
 		// grpc.NewClient only fails on malformed target strings, not connectivity —
 		// a bad config value is a startup-time bug worth crashing loudly for.
@@ -373,9 +395,12 @@ func decodeMessageContext(raw string) *mynexuspb.MessageContext {
 	return out
 }
 
-// Chat starts a streaming RAG answer. The caller must drain the stream (Recv
-// until io.EOF) to release the underlying gRPC stream.
-func (c *WorkerClient) Chat(req ChatRequest) (*ChatStream, error) {
+// Chat starts a streaming RAG answer tied to ctx so client cancellation aborts
+// Worker LLM generation. The caller must drain the stream (Recv until io.EOF).
+func (c *WorkerClient) Chat(ctx context.Context, req ChatRequest) (*ChatStream, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	messages := make([]*mynexuspb.ChatMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		messages = append(messages, &mynexuspb.ChatMessage{
@@ -387,10 +412,7 @@ func (c *WorkerClient) Chat(req ChatRequest) (*ChatStream, error) {
 		older = append(older, &mynexuspb.ChatMessage{Role: m.Role, Content: m.Content})
 	}
 
-	// No context timeout here — chat responses stream for as long as the LLM
-	// takes, which a short control-plane deadline would cut off (mirrors the
-	// old streamClient-with-no-Timeout used for the HTTP-era SSE relay).
-	stream, err := c.client.Chat(context.Background(), &mynexuspb.ChatRequest{
+	stream, err := c.client.Chat(ctx, &mynexuspb.ChatRequest{
 		Messages:           messages,
 		BookIds:            req.BookIDs,
 		TopK:               int32(req.TopK),

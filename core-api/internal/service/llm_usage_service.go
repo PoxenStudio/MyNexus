@@ -75,7 +75,7 @@ func (s *LLMUsageService) CallSiteBreakdown(bookID string, limit int) ([]CallSit
 	rows, err := s.db.Query(
 		`SELECT call_site, llm_provider, llm_model, COUNT(1),
 		        COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0),
-		        COALESCE(SUM(total_tokens),0)
+		        COALESCE(SUM(total_tokens),0) AS total_tokens
 		 FROM token_usage WHERE book_id = ?
 		 GROUP BY call_site, llm_provider, llm_model
 		 ORDER BY total_tokens DESC LIMIT ?`, bookID, limit)
@@ -108,14 +108,15 @@ type DailyProviderRow struct {
 }
 
 func (s *LLMUsageService) DailyByProvider(rangeDays int) ([]DailyProviderRow, error) {
-	q := `SELECT DATE(created_at) as day, llm_provider,
+	q := `SELECT DATE(created_at) AS day, llm_provider,
 		      COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0),
 		      COALESCE(SUM(total_tokens),0)
 		   FROM token_usage`
 	args := []any{}
 	if rangeDays > 0 {
-		q += ` WHERE created_at >= DATE('now', ?)`
-		args = append(args, fmt.Sprintf("-%d days", rangeDays-1))
+		cutoff := time.Now().UTC().AddDate(0, 0, -(rangeDays - 1)).Format("2006-01-02")
+		q += ` WHERE created_at >= ?`
+		args = append(args, cutoff)
 	}
 	q += ` GROUP BY DATE(created_at), llm_provider ORDER BY day DESC, llm_provider ASC`
 	rows, err := s.db.Query(q, args...)
@@ -129,6 +130,9 @@ func (s *LLMUsageService) DailyByProvider(rangeDays int) ([]DailyProviderRow, er
 		var r DailyProviderRow
 		if err := rows.Scan(&r.Date, &r.LLMProvider, &r.PromptTokens, &r.CompletionTokens, &r.TotalTokens); err != nil {
 			return nil, fmt.Errorf("scan daily token_usage: %w", err)
+		}
+		if len(r.Date) > 10 {
+			r.Date = r.Date[:10]
 		}
 		out = append(out, r)
 	}
