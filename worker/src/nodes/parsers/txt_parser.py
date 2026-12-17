@@ -1,3 +1,4 @@
+import logging
 import re
 from pathlib import Path
 
@@ -5,12 +6,32 @@ from nodes.parsers.base_parser import BaseParser
 from schemas.document import ParsedChapter, ParsedDocument
 from util.chapter_title import clean_chapter_title, is_skippable_chapter_title
 
+logger = logging.getLogger(__name__)
+
+_MAX_HEADING_LEN = 60
+
 # Matches common chapter headings in Chinese and English plain-text books,
 # e.g. "第一章 ...", "第12回 ...", "Chapter 3 ...".
 CHAPTER_PATTERN = re.compile(
-    r"^\s*(第\s*[0-9一二三四五六七八九十百千]+\s*[章节回]|Chapter\s+\d+)\b.*$",
+    r"^\s*(?:第\s*[0-9一二三四五六七八九十百千零〇两]+\s*[章节回卷部篇]|Chapter\s+\d+\b).*$",
     re.IGNORECASE,
 )
+
+
+def _read_text_with_probe(file_path: str) -> str:
+    raw = Path(file_path).read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "utf-16"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    logger.warning("TXT 文件编码无法识别，降级为 UTF-8 替换模式: %s", file_path)
+    return raw.decode("utf-8", errors="replace")
 
 
 class TxtParser(BaseParser):
@@ -27,7 +48,7 @@ class TxtParser(BaseParser):
         return [".txt"]
 
     def process(self, file_path: str, display_name: str = "") -> ParsedDocument:
-        text = Path(file_path).read_text(encoding="utf-8", errors="ignore")
+        text = _read_text_with_probe(file_path)
         title = Path(display_name).stem if display_name else Path(file_path).stem
 
         chapters = self._split_chapters(text, fallback_title=title, skip_backmatter_chapters=self.skip_backmatter_chapters)
@@ -51,9 +72,10 @@ class TxtParser(BaseParser):
             current_lines = []
 
         for line in lines:
-            if CHAPTER_PATTERN.match(line):
+            stripped = line.strip()
+            if stripped and len(stripped) <= _MAX_HEADING_LEN and CHAPTER_PATTERN.match(stripped):
                 flush()
-                current_title = line.strip()
+                current_title = stripped
             else:
                 current_lines.append(line)
         flush()

@@ -116,7 +116,7 @@ def resolve_chapter(
         info = core_api.get_book_info_by_id(book_id)
         if info:
             infos.extend(info)
-        if len(infos) > 1:
+        if len(infos) >= 3:
             break
     book = _pick_book(infos, reading)
     if book is None:

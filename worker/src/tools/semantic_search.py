@@ -46,8 +46,10 @@ class SemanticSearchTool(BaseTool):
 
     def run(self, query: str, mode: str = "hybrid", top_k: int = 5, book_ids: list[str] | None = None) -> dict:
         vector_status = "ok"
+        # RRF 分数上限约为 1/(K+1) ≈ 0.0164，不可套用加权模式阈值。
+        threshold = 0.0 if getattr(self.retrieval, "fusion", "weighted") == "rrf" else 0.3
         try:
-            results = self.retrieval.search(query, book_ids=book_ids, top_k=top_k, score_threshold=0.3, mode=mode)
+            results = self.retrieval.search(query, book_ids=book_ids, top_k=top_k, score_threshold=threshold, mode=mode)
         except Exception as exc:  # noqa: BLE001 - surfaced to the LLM as the tool result
             return {"error": f"search failed: {exc}"}
 

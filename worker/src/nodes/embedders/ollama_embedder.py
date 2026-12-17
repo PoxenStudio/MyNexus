@@ -18,23 +18,36 @@ class OllamaEmbedder(BaseEmbedder):
         return "ollama_embedder"
 
     def process(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
         vectors: list[list[float]] = []
-        # Held for the whole batch, not re-acquired per text — otherwise an
-        # LLM call could slip in between two texts of the same batch and
-        # still trigger the model-swap-mid-batch failure this lock exists
-        # to prevent (see host_lock's docstring).
         with host_lock(self.base_url):
-            for text in texts:
-                payload = json.dumps({"model": self.model, "prompt": text}).encode("utf-8")
-                req = urllib.request.Request(
-                    f"{self.base_url}/api/embeddings",
-                    data=payload,
-                    method="POST",
-                    headers={"Content-Type": "application/json"},
-                )
-                with call_provider(req, timeout=60, service="embedding", provider="ollama", model=self.model) as resp:
+            batch_payload = json.dumps({"model": self.model, "input": texts}).encode("utf-8")
+            batch_req = urllib.request.Request(
+                f"{self.base_url}/api/embed",
+                data=batch_payload,
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            try:
+                with call_provider(batch_req, timeout=60, service="embedding", provider="ollama", model=self.model) as resp:
                     body = json.loads(resp.read())
-                vectors.append(body["embedding"])
+                vectors = body.get("embeddings") or []
+            except Exception as exc:
+                # Fall back to legacy /api/embeddings on older Ollama versions returning 404.
+                if "HTTP 404" not in str(exc):
+                    raise
+                for text in texts:
+                    payload = json.dumps({"model": self.model, "prompt": text}).encode("utf-8")
+                    req = urllib.request.Request(
+                        f"{self.base_url}/api/embeddings",
+                        data=payload,
+                        method="POST",
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with call_provider(req, timeout=60, service="embedding", provider="ollama", model=self.model) as resp:
+                        body = json.loads(resp.read())
+                    vectors.append(body["embedding"])
         if vectors:
             self._dimension = len(vectors[0])
         return vectors

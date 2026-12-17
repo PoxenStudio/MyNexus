@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 
 import chromadb
@@ -29,6 +30,8 @@ class ChromaStore(BaseVectorStore):
         self.path = path
         self.client = None
         self.collection = None
+        self._lock = threading.RLock()
+        self.corpus_version = 0
         last_error: Exception | None = None
         for attempt in range(1, _OPEN_ATTEMPTS + 1):
             started = time.monotonic()
@@ -65,34 +68,41 @@ class ChromaStore(BaseVectorStore):
         if not chunks:
             return
         dim = len(vectors[0])
-        stored = self._stored_dim()
-        if stored and stored != dim:
-            self._reset_collection(dim)
-        try:
-            self._upsert_batch(chunks, vectors)
-        except InvalidArgumentError as e:
-            if "dimension" not in str(e).lower():
-                raise
-            self._reset_collection(dim)
-            self._upsert_batch(chunks, vectors)
+        with self._lock:
+            stored = self._stored_dim()
+            if stored and stored != dim:
+                self._reset_collection(dim)
+            try:
+                self._upsert_batch(chunks, vectors)
+            except InvalidArgumentError as e:
+                if "dimension" not in str(e).lower():
+                    raise
+                self._reset_collection(dim)
+                self._upsert_batch(chunks, vectors)
+            self.corpus_version += 1
 
     def _upsert_batch(self, chunks: list, vectors: list[list[float]]) -> None:
-        self.collection.upsert(
-            ids=[c.id for c in chunks],
-            embeddings=vectors,
-            documents=[c.content for c in chunks],
-            metadatas=[
-                {
-                    "book_id": c.book_id,
-                    "chapter_id": c.chapter_id,
-                    "position": c.position,
-                    "token_count": c.token_count,
-                    "start_offset": getattr(c, "start_offset", 0),
-                    "end_offset": getattr(c, "end_offset", 0),
-                }
-                for c in chunks
-            ],
-        )
+        batch_size = 512
+        for start in range(0, len(chunks), batch_size):
+            end = start + batch_size
+            sub_chunks = chunks[start:end]
+            sub_vectors = vectors[start:end]
+            self.collection.upsert(
+                ids=[c.id for c in sub_chunks],
+                embeddings=sub_vectors,
+                documents=[c.content for c in sub_chunks],
+                metadatas=[
+                    {
+                        "book_id": c.book_id,
+                        "chapter_id": c.chapter_id,
+                        "position": c.position,
+                        "token_count": c.token_count,
+                        "start_offset": getattr(c, "start_offset", 0),
+                        "end_offset": getattr(c, "end_offset", 0),
+                    }
+                    for c in sub_chunks
+                ],
+            )
 
     def _stored_dim(self) -> int:
         try:
@@ -111,7 +121,9 @@ class ChromaStore(BaseVectorStore):
         )
 
     def delete_by_book(self, book_id: str) -> None:
-        self.collection.delete(where={"book_id": book_id})
+        with self._lock:
+            self.collection.delete(where={"book_id": book_id})
+            self.corpus_version += 1
 
     def export_by_book(self, book_id: str, offset: int, limit: int) -> list[dict]:
         result = self.collection.get(
@@ -252,9 +264,20 @@ class ChromaStore(BaseVectorStore):
         self.delete_by_book(staging_book_id)
         self.delete_by_book(backup_book_id)
 
+    def get_by_ids(self, ids: list[str]) -> list[dict]:
+        if not ids:
+            return []
+        with self._lock:
+            result = self.collection.get(ids=ids, include=["documents", "metadatas"])
+        return [
+            self._to_record(result["ids"][i], result["metadatas"][i], result["documents"][i])
+            for i in range(len(result["ids"]))
+        ]
+
     def all(self, book_ids: list[str] | None = None) -> list[dict]:
         where = {"book_id": {"$in": book_ids}} if book_ids else None
-        result = self.collection.get(where=where, include=["documents", "metadatas"])
+        with self._lock:
+            result = self.collection.get(where=where, include=["documents", "metadatas"])
         return [self._to_record(result["ids"][i], result["metadatas"][i], result["documents"][i]) for i in range(len(result["ids"]))]
 
     def search(self, query_vector: list[float], top_k: int, book_ids: list[str] | None = None) -> list[dict]:

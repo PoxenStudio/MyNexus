@@ -9,7 +9,7 @@ from tools.registry import ToolRegistry
 
 
 class SkillCatalogTests(unittest.TestCase):
-    def test_builtin_catalog_has_only_the_five_requested_skills(self):
+    def test_builtin_catalog_has_expected_skills(self):
         self.assertEqual(
             {skill.id for skill in SKILLS},
             {
@@ -18,6 +18,7 @@ class SkillCatalogTests(unittest.TestCase):
                 "character-tracker",
                 "quote-collector",
                 "reading-guide",
+                "reference-index",
             },
         )
 
@@ -27,9 +28,10 @@ class SkillCatalogTests(unittest.TestCase):
         schemas = registry.schemas()
         names = [schema["function"]["name"] for schema in schemas]
 
-        self.assertEqual(len(names), 5)
+        self.assertEqual(len(names), 6)
         self.assertEqual(len(names), len(set(names)))
         self.assertIn("skill_concept_explainer", names)
+        self.assertIn("skill_reference_index", names)
         self.assertNotIn("skill_summarizer", names)
 
     def test_skill_activation_returns_prompt_and_normalized_arguments(self):

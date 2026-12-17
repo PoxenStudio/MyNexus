@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import socket
 import threading
 import time
@@ -50,6 +51,10 @@ class _AppLevelIdleTimeout(Exception):
     producing a single meaningful chunk (SSE keepalive/comment lines don't count)."""
 
 
+def _disable_thinking_enabled() -> bool:
+    return os.getenv("MYNEXUS_LLM_DISABLE_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 class OpenAILLM(BaseLLM):
     """Calls any OpenAI-compatible /chat/completions endpoint (OpenAI, DeepSeek, etc.)
     with stream=true and yields text deltas as they arrive."""
@@ -76,16 +81,16 @@ class OpenAILLM(BaseLLM):
             t_start = time.time()
             t_last_progress = t_start
             last_data_time = [t_start]
-            payload = json.dumps(
-                {
-                    "model": self.model,
-                    "messages": messages,
-                    "stream": True,
-                    "stream_options": {"include_usage": True},
-                    "max_tokens": self._MAX_OUTPUT_TOKENS,
-                    "thinking": {"type": "disabled"},
-                }
-            ).encode("utf-8")
+            payload_dict: dict = {
+                "model": self.model,
+                "messages": messages,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+                "max_tokens": self._MAX_OUTPUT_TOKENS,
+            }
+            if _disable_thinking_enabled():
+                payload_dict["thinking"] = {"type": "disabled"}
+            payload = json.dumps(payload_dict).encode("utf-8")
             req = urllib.request.Request(
                 f"{self.base_url}/chat/completions",
                 data=payload,
@@ -98,7 +103,8 @@ class OpenAILLM(BaseLLM):
             )
             llm_log = LLMCallLogger("openai", self.model, self.base_url, messages) if self.debug else None
             chunks: list[str] = []
-            total_chars = 0
+            progress_chars = 0
+            streamed_chars = 0
             total_lines = 0
             stop_event = threading.Event()
             timer_error = [None]
@@ -154,10 +160,10 @@ class OpenAILLM(BaseLLM):
                             usage.prompt_tokens = int(u.get("prompt_tokens", 0))
                             usage.completion_tokens = int(u.get("completion_tokens", 0))
                             usage.total_tokens = int(u.get("total_tokens", 0))
-                            continue
                         choices = event.get("choices")
                         if not choices:
-                            logger.debug("openai stream chunk without choices: %s", data[:200])
+                            if not event.get("usage"):
+                                logger.debug("openai stream chunk without choices: %s", data[:200])
                             continue
                         choice = choices[0]
                         finish = choice.get("finish_reason")
@@ -166,20 +172,21 @@ class OpenAILLM(BaseLLM):
                         delta = choice.get("delta", {})
                         content = delta.get("content")
                         if content:
-                            total_chars += len(content)
+                            progress_chars += len(content)
+                            streamed_chars += len(content)
                             if llm_log:
                                 chunks.append(content)
                             yield content
                             if (
-                                total_chars >= _PROGRESS_LOG_CHUNK_INTERVAL
+                                progress_chars >= _PROGRESS_LOG_CHUNK_INTERVAL
                                 or time.time() - t_last_progress >= _PROGRESS_LOG_TIME_INTERVAL_SECONDS
                             ):
                                 logger.debug(
                                     "LLM streaming: call_site=%s elapsed=%.1fs lines=%d chars=%d",
-                                    call_site, time.time() - t_start, total_lines, total_chars,
+                                    call_site, time.time() - t_start, total_lines, progress_chars,
                                 )
                                 t_last_progress = time.time()
-                                total_chars = 0
+                                progress_chars = 0
             except _AppLevelIdleTimeout:
                 raise ServiceCallError(
                     f"LLM 服务长时间无响应（{self.timeout}s 内未返回任何有效内容），"
@@ -190,26 +197,25 @@ class OpenAILLM(BaseLLM):
                 if _is_socket_timeout(exc):
                     logger.warning(
                         "LLM stream socket TIMEOUT: call_site=%s elapsed=%.1fs total_chars=%d lines=%d timeout=%ds",
-                        call_site, t_elapsed, sum(len(c) for c in chunks), total_lines, self.timeout,
+                        call_site, t_elapsed, streamed_chars, total_lines, self.timeout,
                     )
                     _raise_service_timeout(exc, self.timeout)
                 logger.error(
                     "LLM stream ERROR: call_site=%s elapsed=%.1fs total_chars=%d lines=%d error_type=%s error=%s",
-                    call_site, t_elapsed, sum(len(c) for c in chunks), total_lines, type(exc).__name__, str(exc)[:200],
+                    call_site, t_elapsed, streamed_chars, total_lines, type(exc).__name__, str(exc)[:200],
                 )
                 if llm_log:
                     llm_log.log_error(exc)
                 raise
             else:
                 t_elapsed = time.time() - t_start
-                total_text = "".join(chunks)
                 if llm_log:
-                    llm_log.log_response(total_text)
+                    llm_log.log_response("".join(chunks))
                 logger.info(
                     "LLM stream done: call_site=%s elapsed=%.1fs finish_reason=%s usage=(prompt=%d completion=%d total=%d) chars=%d lines=%d",
                     call_site, t_elapsed, usage.finish_reason or "-",
                     usage.prompt_tokens, usage.completion_tokens, usage.total_tokens,
-                    len(total_text), total_lines,
+                    streamed_chars, total_lines,
                 )
             finally:
                 stop_event.set()
@@ -227,8 +233,9 @@ class OpenAILLM(BaseLLM):
         body: dict = {
             "model": self.model, "messages": messages, "stream": False,
             "max_tokens": max_tokens or self._MAX_OUTPUT_TOKENS,
-            "thinking": {"type": "disabled"},
         }
+        if _disable_thinking_enabled():
+            body["thinking"] = {"type": "disabled"}
         if temperature is not None:
             body["temperature"] = temperature
         if tools:

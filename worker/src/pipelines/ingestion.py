@@ -33,17 +33,23 @@ class IngestionPipeline:
     why Worker never writes to Core API's database directly.
     """
 
-    def __init__(self, config: WorkerConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: WorkerConfig | None = None,
+        embedder=None,
+        vector_store=None,
+        core_api: CoreApiClient | None = None,
+    ) -> None:
         self.config = config or load_config()
         self.parser_registry = ParserRegistry()
         self.parser_registry.register(EpubParser(skip_backmatter_chapters=self.config.skip_backmatter_chapters))
-        self.parser_registry.register(PdfParser())
+        self.parser_registry.register(PdfParser(skip_backmatter_chapters=self.config.skip_backmatter_chapters))
         self.parser_registry.register(TxtParser(skip_backmatter_chapters=self.config.skip_backmatter_chapters))
         self.cleaner = WhitespaceCleaner()
         self.splitter = TokenSplitter(self.config.splitter.chunk_size, self.config.splitter.chunk_overlap)
-        self.embedder = get_embedder(self.config)
-        self.vector_store = get_vector_store(self.config)
-        self.core_api = CoreApiClient(self.config)
+        self.embedder = embedder if embedder is not None else get_embedder(self.config)
+        self.vector_store = vector_store if vector_store is not None else get_vector_store(self.config)
+        self.core_api = core_api if core_api is not None else CoreApiClient(self.config)
 
     def parse_and_clean(self, file_path: str, display_name: str = "") -> ParsedDocument:
         parser = self.parser_registry.get_parser(file_path)
@@ -184,10 +190,6 @@ class IngestionPipeline:
             vectors = self.embedder.process([c.content for c in batch])
             self.vector_store.upsert(batch, vectors)
         logger.info("re-embedded %d summary chunk(s) for book %s", len(chunks), book_id)
-
-
-def build_status() -> dict:
-    return {"status": "ready", "pipeline": "ingestion", "stages": ["parse", "clean", "split", "embed"]}
 
 
 if __name__ == "__main__":

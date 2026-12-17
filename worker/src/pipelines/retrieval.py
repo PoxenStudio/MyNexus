@@ -1,5 +1,6 @@
 import logging
 import re
+import threading
 
 import jieba
 from rank_bm25 import BM25Okapi
@@ -22,6 +23,7 @@ jieba.initialize()
 # least one word character — CJK ideographs count as \w under Python's
 # default Unicode-aware re), which are pure noise for BM25 term matching.
 _WORD_RE = re.compile(r"\w")
+_BM25_CACHE_MAX = 16
 
 
 def _tokenize(text: str) -> list[str]:
@@ -43,14 +45,43 @@ class RetrievalPipeline:
 
     RRF_K = 60
 
-    def __init__(self, config: WorkerConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: WorkerConfig | None = None,
+        embedder=None,
+        vector_store=None,
+        core_api: CoreApiClient | None = None,
+    ) -> None:
         self.config = config or load_config()
-        self.embedder = get_embedder(self.config)
-        self.vector_store = get_vector_store(self.config)
-        self.core_api = CoreApiClient(self.config)
+        self.embedder = embedder if embedder is not None else get_embedder(self.config)
+        self.vector_store = vector_store if vector_store is not None else get_vector_store(self.config)
+        self.core_api = core_api if core_api is not None else CoreApiClient(self.config)
         self.fusion = self.config.retrieval_fusion
         self.vector_weight = self.config.retrieval_vector_weight
         self.keyword_weight = self.config.retrieval_keyword_weight
+        self._bm25_lock = threading.Lock()
+        self._bm25_cache: dict[tuple, tuple[BM25Okapi | None, list[dict]]] = {}
+
+    def _get_bm25_index(
+        self, book_ids: list[str] | None, include_summaries: bool
+    ) -> tuple[BM25Okapi | None, list[dict]]:
+        version = getattr(self.vector_store, "corpus_version", 0)
+        key = (tuple(sorted(book_ids or ())), bool(include_summaries), version)
+        with self._bm25_lock:
+            cached = self._bm25_cache.get(key)
+            if cached is not None:
+                return cached
+
+        records = self.vector_store.all(book_ids)
+        if not include_summaries:
+            records = [r for r in records if not r["id"].endswith(":summary")]
+        index = BM25Okapi([_tokenize(r["content"]) for r in records]) if records else None
+
+        with self._bm25_lock:
+            if len(self._bm25_cache) >= _BM25_CACHE_MAX:
+                self._bm25_cache.pop(next(iter(self._bm25_cache)))
+            self._bm25_cache[key] = (index, records)
+        return index, records
 
     def search(
         self,
@@ -62,17 +93,49 @@ class RetrievalPipeline:
         fusion: str | None = None,
         include_summaries: bool = False,
     ) -> list[dict]:
-        records = self.vector_store.all(book_ids)
+        n_results = max(top_k * 5, 50)
+        records_by_id: dict[str, dict] = {}
+        vector_scores: dict[str, float] = {}
+        keyword_scores: dict[str, float] = {}
+
+        if mode in ("hybrid", "vector"):
+            vector_scores, vec_records = self._vector_search_with_records(query, book_ids, n_results)
+            for r in vec_records:
+                records_by_id[r["id"]] = r
+
+        if mode == "vector":
+            records = [
+                r for r in records_by_id.values()
+                if include_summaries or not r["id"].endswith(":summary")
+            ]
+            return self._score_and_rank(
+                records, vector_scores, keyword_scores, top_k, score_threshold, fusion
+            )
+
+        if self.config.storage_database == "postgres" and mode in ("hybrid", "bm25"):
+            gin_scores = self._keyword_scores_gin(query, book_ids, top_k)
+            if gin_scores is not None:
+                keyword_scores = gin_scores
+                missing_ids = [cid for cid in keyword_scores if cid not in records_by_id]
+                if missing_ids:
+                    for r in self.vector_store.get_by_ids(missing_ids):
+                        records_by_id[r["id"]] = r
+                records = [
+                    r for r in records_by_id.values()
+                    if include_summaries or not r["id"].endswith(":summary")
+                ]
+                return self._score_and_rank(
+                    records, vector_scores, keyword_scores, top_k, score_threshold, fusion
+                )
+
+        bm25_index, records = self._get_bm25_index(book_ids, include_summaries)
         if not records:
             return []
-
-        # Summary vectors ("{id}:summary") share the collection with real
-        # chunks and outrank them on overview-ish queries; QA excludes them.
-        vector_limit = len(records)
-        if not include_summaries:
-            records = [r for r in records if not r["id"].endswith(":summary")]
-
-        return self._fuse(query, records, book_ids, top_k, score_threshold, mode, fusion, vector_limit)
+        if bm25_index is not None:
+            keyword_scores = self._score_bm25(query, bm25_index, records)
+        return self._score_and_rank(
+            records, vector_scores, keyword_scores, top_k, score_threshold, fusion
+        )
 
     def search_by_chapter_route(
         self,
@@ -84,27 +147,15 @@ class RetrievalPipeline:
     ) -> tuple[list[dict], list[dict]]:
         """Two-stage retrieval for cross-chapter questions (timelines, plot
         threads, character arcs): first aggregate chunk scores per chapter to
-        pick candidate chapters, then re-rank only chunks within them.
-
-        Routing uses chunk-level scores aggregated per chapter (top-3 sum) —
-        chapter *summaries* proved useless as the routing corpus: LLM-written
-        summaries generalize away proper nouns ("小沛" never appears in them),
-        so BM25 scores zero and vector similarity alone routes every war-ish
-        chapter to the top. Proper-noun hits cluster in the right chapters by
-        construction, and top-3 summing suppresses chapters with a single
-        lucky chunk.
-
-        Returns (chunks, routed_chapters) where routed_chapters carries
-        chapter_id, aggregate score, and the chapter summary text (when one
-        exists) for display. Empty lists mean: fall back to plain search().
-        """
+        pick candidate chapters, then return top chunks within them."""
         records = self.vector_store.all(book_ids)
         chunk_records = [r for r in records if not r["id"].endswith(":summary")]
         if not chunk_records:
             return [], []
 
+        vector_limit = min(len(records), max(top_k * 20, 500))
         all_hits = self._fuse(
-            query, chunk_records, book_ids, top_k=len(chunk_records), mode=mode, vector_limit=len(records)
+            query, chunk_records, book_ids, top_k=len(chunk_records), mode=mode, vector_limit=vector_limit
         )
         by_chapter: dict[str, list[float]] = {}
         for hit in all_hits:
@@ -129,8 +180,9 @@ class RetrievalPipeline:
             for score, cid in ranked
         ]
         chapter_ids = {cid for _, cid in ranked}
-        chunks = [r for r in chunk_records if r["chapter_id"] in chapter_ids]
-        return self._fuse(query, chunks, book_ids, top_k, mode=mode, vector_limit=len(records)), routed
+        # 直接复用首次融合结果按章过滤，避免对同一查询重复向量化与打分。
+        chunks = [h for h in all_hits if h["chapter_id"] in chapter_ids][:top_k]
+        return chunks, routed
 
     def _fuse(
         self,
@@ -143,20 +195,30 @@ class RetrievalPipeline:
         fusion: str | None = None,
         vector_limit: int | None = None,
     ) -> list[dict]:
-        """Scores and ranks one record subset (chunks, or chapter summaries
-        for routing) with the same vector+keyword fusion as search().
-        vector_limit is the corpus size the vector pass scores — must cover
-        the whole collection, not just the subset, or subset members get no
-        vector score when they rank outside the store-wide top-n."""
+        """Scores and ranks one record subset with vector+keyword fusion."""
         if not records:
             return []
 
         vector_scores: dict[str, float] = {}
         keyword_scores: dict[str, float] = {}
         if mode in ("hybrid", "vector"):
-            vector_scores = self._vector_scores(query, book_ids, vector_limit or len(records))
+            vector_scores = self._vector_scores(query, book_ids, vector_limit or max(top_k * 5, 50))
         if mode in ("hybrid", "bm25"):
             keyword_scores = self._keyword_scores(query, records, book_ids, top_k)
+
+        return self._score_and_rank(records, vector_scores, keyword_scores, top_k, score_threshold, fusion)
+
+    def _score_and_rank(
+        self,
+        records: list[dict],
+        vector_scores: dict[str, float],
+        keyword_scores: dict[str, float],
+        top_k: int,
+        score_threshold: float = 0.0,
+        fusion: str | None = None,
+    ) -> list[dict]:
+        if not records:
+            return []
 
         active_weights = {
             "vector": self.vector_weight if vector_scores else 0.0,
@@ -204,14 +266,20 @@ class RetrievalPipeline:
                 fused[cid] = fused.get(cid, 0.0) + w / (self.RRF_K + rank)
         return fused
 
-    def _vector_scores(self, query: str, book_ids: list[str] | None, limit: int) -> dict[str, float]:
+    def _vector_search_with_records(
+        self, query: str, book_ids: list[str] | None, limit: int
+    ) -> tuple[dict[str, float], list[dict]]:
         try:
             query_vector = self.embedder.process([query])[0]
         except Exception as exc:  # noqa: BLE001 - embedding provider may be unreachable/unconfigured
             logger.warning("embedder call failed, degrading to keyword-only retrieval: %s", exc)
-            return {}
+            return {}, []
         results = self.vector_store.search(query_vector, top_k=limit, book_ids=book_ids)
-        return {r["id"]: r["score"] for r in results}
+        return {r["id"]: r["score"] for r in results}, results
+
+    def _vector_scores(self, query: str, book_ids: list[str] | None, limit: int) -> dict[str, float]:
+        scores, _ = self._vector_search_with_records(query, book_ids, limit)
+        return scores
 
     def _keyword_scores(
         self, query: str, records: list[dict], book_ids: list[str] | None, top_k: int
@@ -220,9 +288,6 @@ class RetrievalPipeline:
             scores = self._keyword_scores_gin(query, book_ids, top_k)
             if scores is not None:
                 return scores
-            # Core API unreachable / not yet migrated / returned an error —
-            # fall back to the brute-force pass rather than losing the
-            # keyword signal entirely for this query.
         return self._keyword_scores_bm25(query, records)
 
     def _keyword_scores_gin(self, query: str, book_ids: list[str] | None, top_k: int) -> dict[str, float] | None:
@@ -237,14 +302,18 @@ class RetrievalPipeline:
         return {r["chunk_id"]: r["score"] / max_score for r in results}
 
     @staticmethod
-    def _keyword_scores_bm25(query: str, records: list[dict]) -> dict[str, float]:
-        tokenized_corpus = [_tokenize(r["content"]) for r in records]
-        bm25 = BM25Okapi(tokenized_corpus)
+    def _score_bm25(query: str, bm25: BM25Okapi, records: list[dict]) -> dict[str, float]:
         raw_scores = bm25.get_scores(_tokenize(query))
         max_score = max(raw_scores) if len(raw_scores) else 0.0
         if max_score <= 0:
             return {}
         return {records[i]["id"]: raw_scores[i] / max_score for i in range(len(records))}
+
+    @staticmethod
+    def _keyword_scores_bm25(query: str, records: list[dict]) -> dict[str, float]:
+        tokenized_corpus = [_tokenize(r["content"]) for r in records]
+        bm25 = BM25Okapi(tokenized_corpus)
+        return RetrievalPipeline._score_bm25(query, bm25, records)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,14 @@ from util.tokens import count_tokens
 logger = logging.getLogger(__name__)
 
 
+_BOUNDARY_GROUPS = (
+    ("\n\n",),
+    ("\n",),
+    ("。", "！", "？", ".", "!", "?"),
+    ("；", ";", "，", ",", " "),
+)
+
+
 class TokenSplitter(BaseSplitter):
     def __init__(self, chunk_size: int = 150, chunk_overlap: int = 30) -> None:
         self.chunk_size_chars = max(int(chunk_size), 1)
@@ -17,10 +25,26 @@ class TokenSplitter(BaseSplitter):
     def node_name(self) -> str:
         return "token_splitter"
 
+    def _find_split_end(self, text: str, start: int) -> int:
+        hard_end = min(start + self.chunk_size_chars, len(text))
+        if hard_end >= len(text):
+            return hard_end
+        min_end = start + max(self.chunk_size_chars // 2, 1)
+        for group in _BOUNDARY_GROUPS:
+            best = -1
+            for sep in group:
+                pos = text.rfind(sep, min_end, hard_end)
+                if pos > best:
+                    best = pos
+            if best >= min_end:
+                end = best + (len("\n\n") if group == ("\n\n",) else 1)
+                if end > start:
+                    return end
+        return hard_end
+
     def process(self, book_id: str, chapters: list[ParsedChapter]) -> list[Chunk]:
         chunks: list[Chunk] = []
         position = 0
-        step = max(self.chunk_size_chars - self.chunk_overlap_chars, 1)
 
         for chapter in chapters:
             text = chapter.content
@@ -28,7 +52,8 @@ class TokenSplitter(BaseSplitter):
                 continue
             start = 0
             while start < len(text):
-                raw = text[start : start + self.chunk_size_chars]
+                end = self._find_split_end(text, start)
+                raw = text[start:end]
                 piece = raw.strip()
                 if piece:
                     lead = len(raw) - len(raw.lstrip())
@@ -42,11 +67,13 @@ class TokenSplitter(BaseSplitter):
                             position=position,
                             token_count=count_tokens(piece),
                             start_offset=start + lead,
-                            end_offset=start + len(raw) - trail,
+                            end_offset=end - trail,
                         )
                     )
                     position += 1
-                start += step
+                if end >= len(text):
+                    break
+                start = max(end - self.chunk_overlap_chars, start + 1)
 
         logger.info(
             "split done: chapters=%d chunks=%d chunk_size_chars=%d chunk_overlap_chars=%d avg_tokens=%.1f",

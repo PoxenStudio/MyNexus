@@ -4,43 +4,43 @@ search HTTP call added for the Postgres GIN work. See
 .claude/memory/mynexus_grpc_migration.md and mynexus_keyword_search_gin.md.
 """
 
-import grpc
 import logging
+import os
+
+import grpc
 
 import mynexus_pb2
 import mynexus_pb2_grpc
 from config import WorkerConfig
 
+_MAX_GRPC_MSG_BYTES = 64 * 1024 * 1024
+_MUTATION_RPC_TIMEOUT = 30
+_COMPLETE_RPC_TIMEOUT = 60
+
+
+class _AuthClientInterceptor(grpc.UnaryUnaryClientInterceptor):
+    def __init__(self, secret: str) -> None:
+        self._header = ("authorization", f"Bearer {secret}")
+
+    def intercept_unary_unary(self, continuation, client_call_details, request):
+        metadata = list(client_call_details.metadata or ())
+        metadata.append(self._header)
+        new_details = client_call_details._replace(metadata=metadata)
+        return continuation(new_details, request)
+
 
 def _friendly_error(msg: str) -> str:
-    """Map low-level network/LLM transport errors to a short user-facing message.
-
-    Strategy:
-    1. If the original message already contains domain keywords ("LLM"/"嵌入"/
-       "向量"...) worker itself has already produced a readable Chinese error
-       (see util/http.py's ServiceCallError) — keep it as-is so we don't mask
-       a precise "LLM 服务不可用" with a generic fallback.
-    2. Otherwise fall back to keyword matching against raw English stack
-       traces (requests exceptions, httpx, socket errors...) that leak through
-       when no ServiceCallError wrapper caught them.
-    3. Unmatched errors pass through unchanged.
-    """
+    """Map low-level network/LLM transport errors to a short user-facing message."""
     if any(kw in msg for kw in ("LLM", "嵌入", "向量", "分块", "检索", "连接超时")):
         return msg
     lower = msg.lower()
-    if "connection refused" in lower or "failed to establish" in lower or "newconnectionerror" in lower:
+    if "connection refused" in lower or "failed to establish" in lower:
         return "LLM 服务无法连接，请确认模型服务（Ollama / OpenAI 兼容端点）已启动"
-    if "max retries exceeded" in lower or "connecterror" in lower:
-        return "LLM 服务连接失败，请检查模型服务地址是否可达"
-    if "readtimeout" in lower or "connecttimeout" in lower or "timed out" in lower:
+    if "timed out" in lower or "timeout" in lower:
         return "LLM 服务响应超时，请稍后重试或检查网络"
-    if "httpx" in lower and ("connect" in lower or "network" in lower):
-        return "LLM 服务网络异常，请稍后重试"
-    if "api_connection_error" in lower or "apiconnectionerror" in lower:
-        return "LLM API 连接失败，请检查网络或 API 端点配置"
-    if "authenticationerror" in lower or "invalid api key" in lower or "401" in lower:
+    if "invalid api key" in lower or "401" in lower:
         return "LLM API 密钥无效，请检查系统配置中的 API Key"
-    if "rate limit" in lower or "ratelimit" in lower or "429" in lower:
+    if "rate limit" in lower or "429" in lower:
         return "LLM API 调用频率超限，请稍后重试"
     if "context length" in lower or ("max_tokens" in lower and "exceed" in lower):
         return "LLM 输入超出上下文长度限制"
@@ -49,22 +49,33 @@ def _friendly_error(msg: str) -> str:
 
 class CoreApiClient:
     def __init__(self, config: WorkerConfig) -> None:
-        # A single persistent channel, reused across every RPC — this is the
-        # main point of the gRPC migration: no new TCP/TLS handshake per call.
-        self._channel = grpc.insecure_channel(config.core_api_base_url)
+        options = [
+            ("grpc.max_send_message_length", _MAX_GRPC_MSG_BYTES),
+            ("grpc.max_receive_message_length", _MAX_GRPC_MSG_BYTES),
+        ]
+        channel = grpc.insecure_channel(config.core_api_base_url, options=options)
+        secret = os.getenv("MYNEXUS_GRPC_SECRET", "").strip()
+        if secret:
+            channel = grpc.intercept_channel(channel, _AuthClientInterceptor(secret))
+        self._channel = channel
         self._stub = mynexus_pb2_grpc.CoreApiServiceStub(self._channel)
+
+    def close(self) -> None:
+        self._channel.close()
 
     def report_progress(self, task_id: str, progress: int, stage: str, message: str = "") -> None:
         self._stub.ReportProgress(
-            mynexus_pb2.ProgressRequest(task_id=task_id, progress=progress, stage=stage, message=message)
+            mynexus_pb2.ProgressRequest(task_id=task_id, progress=progress, stage=stage, message=message),
+            timeout=_MUTATION_RPC_TIMEOUT,
         )
 
     def report_metadata(self, task_id: str, document) -> None:
-        """Persists title/author/language as soon as parsing succeeds, before
-        the (slower, more failure-prone) splitting/embedding stages run — see
-        ingestion.py's run()."""
+        """Persists title/author/language as soon as parsing succeeds."""
         book = mynexus_pb2.BookMeta(title=document.title, author=document.author, language=document.language)
-        self._stub.ReportMetadata(mynexus_pb2.MetadataRequest(task_id=task_id, book=book))
+        self._stub.ReportMetadata(
+            mynexus_pb2.MetadataRequest(task_id=task_id, book=book),
+            timeout=_MUTATION_RPC_TIMEOUT,
+        )
 
     def report_complete(self, task_id: str, document, chunks: list) -> None:
         book = mynexus_pb2.BookMeta(title=document.title, author=document.author, language=document.language)
@@ -89,12 +100,14 @@ class CoreApiClient:
             mynexus_pb2.CompleteRequest(
                 task_id=task_id, book=book, chapters=chapters, chunks=chunk_msgs,
                 cover=document.cover, cover_content_type=document.cover_content_type,
-            )
+            ),
+            timeout=_COMPLETE_RPC_TIMEOUT,
         )
 
     def report_fail(self, task_id: str, error_msg: str, canceled: bool = False) -> None:
         self._stub.ReportFail(
-            mynexus_pb2.FailRequest(task_id=task_id, error_msg=_friendly_error(error_msg), canceled=canceled)
+            mynexus_pb2.FailRequest(task_id=task_id, error_msg=_friendly_error(error_msg), canceled=canceled),
+            timeout=_MUTATION_RPC_TIMEOUT,
         )
 
     def report_chapter_summary(
@@ -116,7 +129,8 @@ class CoreApiClient:
                 keywords=keyword_msgs,
                 definitions=definition_msgs,
                 references=references or [],
-            )
+            ),
+            timeout=_MUTATION_RPC_TIMEOUT,
         )
 
     def report_book_summary(
@@ -128,7 +142,8 @@ class CoreApiClient:
             mynexus_pb2.BookSummaryRequest(
                 task_id=task_id, book_id=book_id, summary=summary, keywords=keyword_msgs,
                 reading_guide=reading_guide, reference_index=reference_index,
-            )
+            ),
+            timeout=_MUTATION_RPC_TIMEOUT,
         )
 
     def report_token_usage(
@@ -162,7 +177,7 @@ class CoreApiClient:
                 timeout=5,
             )
         except grpc.RpcError as e:
-            logging.getLogger(__name__).warning("report_token_usage failed: %v", e)
+            logging.getLogger(__name__).warning("report_token_usage failed: %s", e)
 
     def keyword_search(self, query: str, book_ids: list[str] | None, top_k: int) -> list[dict] | None:
         """Postgres-only GIN-indexed keyword search. Returns None (caller falls
@@ -216,7 +231,7 @@ class CoreApiClient:
                 mynexus_pb2.LocateChapterByTextRequest(book_id=book_id, text=text), timeout=10
             )
         except grpc.RpcError as e:
-            logging.getLogger(__name__).warning("locate_chapter_by_text failed: book=%s err=%v", book_id, e)
+            logging.getLogger(__name__).warning("locate_chapter_by_text failed: book=%s err=%s", book_id, e)
             return None
         if not resp.chapter_id:
             return None
